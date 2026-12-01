@@ -1,15 +1,17 @@
-from unittest import result
-
-import pytest
 import asyncio
-
-from aiohttp import web
-
-from robot import result
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from medusa.server import DepLockManager, LockServer, start_server, Session, normalize_server_url
+import pytest
+from aiohttp import web
+
+from medusa.server import (
+    DepLockManager,
+    LockServer,
+    Session,
+    normalize_server_url,
+    start_server,
+)
 
 
 # Tests for Session
@@ -29,14 +31,13 @@ def test_create_session() -> None:
 
 # Tests for DepLockManager
 @pytest.mark.parametrize(
-        "static_deps, dynamic_deps, expected_deps",
-        [
-            ({"dev1", "dev2"}, {}, {"dev1", "dev2"}),
-            (set(), {"$DUT": {"dev1", "dev2"}}, None),
-            ({"dev1"}, {"$DUT": {"dev2", "dev3"}},None)
-        ]
-    )
-
+    "static_deps, dynamic_deps, expected_deps",
+    [
+        ({"dev1", "dev2"}, {}, {"dev1", "dev2"}),
+        (set(), {"$DUT": {"dev1", "dev2"}}, None),
+        ({"dev1"}, {"$DUT": {"dev2", "dev3"}}, None),
+    ],
+)
 def test_lock_dependencies(
     static_deps: set[str],
     dynamic_deps: dict[str, set[str]],
@@ -314,6 +315,7 @@ def test_parse_lock_request_valid(data) -> None:
         data.get("deps_dynamic", {}),
     )
 
+
 @pytest.mark.parametrize(
     "data, expected_message",
     [
@@ -325,10 +327,22 @@ def test_parse_lock_request_valid(data) -> None:
         ({"deps_dynamic": []}, "Missing / invalid request fields"),
         ({"deps_static": [1]}, "Invalid dependency names or options"),
         ({"deps_static": [""]}, "Invalid dependency names or options"),
-        ({"deps_dynamic": {"": ["dev1"]}}, "Invalid dependency names or options"),
-        ({"deps_dynamic": {"$DUT": "dev1"}}, "Invalid dependency names or options"),
-        ({"deps_dynamic": {"$DUT": [1]}}, "Invalid dependency names or options"),
-        ({"deps_dynamic": {"$DUT": [""]}}, "Invalid dependency names or options"),
+        (
+            {"deps_dynamic": {"": ["dev1"]}},
+            "Invalid dependency names or options",
+        ),
+        (
+            {"deps_dynamic": {"$DUT": "dev1"}},
+            "Invalid dependency names or options",
+        ),
+        (
+            {"deps_dynamic": {"$DUT": [1]}},
+            "Invalid dependency names or options",
+        ),
+        (
+            {"deps_dynamic": {"$DUT": [""]}},
+            "Invalid dependency names or options",
+        ),
     ],
 )
 def test_parse_lock_request_invalid(data, expected_message) -> None:
@@ -343,12 +357,17 @@ def test_parse_lock_request_invalid(data, expected_message) -> None:
     assert result.status == 400
     assert expected_message in result.text
 
+
 def test_parse_lock_request_malformed_json() -> None:
     # Arrange
     server = LockServer()
 
     # Act
-    result = asyncio.run(server._parse_lock_request(FakeRequest(error=ValueError("Invalid JSON"))))
+    result = asyncio.run(
+        server._parse_lock_request(
+            FakeRequest(error=ValueError("Invalid JSON"))
+        )
+    )
 
     # Assert
     assert isinstance(result, web.Response)
@@ -363,10 +382,7 @@ def test_prepare_lock_dependencies() -> None:
     # Act
     result = server._prepare_lock_dependencies(
         ["dev1", "dev2"],
-        {
-            "$DUT": {"dev2", "dev3"},
-            "$PORT": {"dev4", "dev5"}
-        },
+        {"$DUT": {"dev2", "dev3"}, "$PORT": {"dev4", "dev5"}},
     )
 
     # Assert
@@ -377,6 +393,7 @@ def test_prepare_lock_dependencies() -> None:
             "$PORT": {"dev4", "dev5"},
         },
     )
+
 
 def test_prepare_lock_dependencies_duplicate_static() -> None:
     # Arrange
@@ -389,6 +406,7 @@ def test_prepare_lock_dependencies_duplicate_static() -> None:
     assert isinstance(result, web.Response)
     assert result.status == 400
     assert "Duplicate static dependencies" in result.text
+
 
 def test_prepare_lock_dependencies_empty() -> None:
     # Arrange
@@ -414,6 +432,7 @@ def test_parse_alive_request_valid() -> None:
     # Assert
     assert result == "1234-5678-9014"
 
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -434,6 +453,7 @@ def test_parse_alive_request_invalid_session_id(data) -> None:
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+
 
 def test_parse_alive_request_invalid_json() -> None:
     # Arrange
@@ -460,6 +480,7 @@ def test_parse_free_request_without_devices() -> None:
     # Assert
     assert result == ("1234-5678-9014", None)
 
+
 def test_parse_free_request_with_devices() -> None:
     # Arrange
     server = LockServer()
@@ -475,6 +496,7 @@ def test_parse_free_request_with_devices() -> None:
 
     # Assert
     assert result == ("1234-5678-9014", {"dev1", "dev2"})
+
 
 @pytest.mark.parametrize(
     "data",
@@ -499,6 +521,7 @@ def test_parse_free_request_invalid(data) -> None:
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+
 
 def test_parse_free_request_invalid_json() -> None:
     # Arrange
@@ -527,6 +550,7 @@ def test_handle_lock_success() -> None:
     assert '"status": "locked"' in response.text
     assert '"dev1"' in response.text
 
+
 def test_handle_lock_unavailable() -> None:
     # Arrange
     server = LockServer()
@@ -545,6 +569,7 @@ def test_handle_lock_unavailable() -> None:
     # Assert
     assert response.status == 409
     assert '"status": "unavailable"' in response.text
+
 
 def test_handle_lock_unknown_session() -> None:
     # Arrange
@@ -586,6 +611,7 @@ def test_handle_alive_success() -> None:
     assert '"status": "alive"' in response.text
     assert session.last_alive >= previous_last_alive
 
+
 def test_handle_alive_unknown_session() -> None:
     # Arrange
     server = LockServer()
@@ -598,6 +624,7 @@ def test_handle_alive_unknown_session() -> None:
     assert response.status == 404
     assert '"status": "error"' in response.text
     assert "Unknown session" in response.text
+
 
 def test_handle_alive_invalid_request() -> None:
     # Arrange
@@ -633,6 +660,7 @@ def test_handle_free_all_devices() -> None:
     assert session.uuid not in server.pool.sessions
     assert server.pool.active_locks == {}
 
+
 def test_handle_free_selected_devices() -> None:
     # Arrange
     server = LockServer()
@@ -660,6 +688,7 @@ def test_handle_free_selected_devices() -> None:
     assert session.devices == {"dev2"}
     assert server.pool.active_locks == {"dev2": session.uuid}
 
+
 def test_handle_free_unknown_session() -> None:
     # Arrange
     server = LockServer()
@@ -671,6 +700,7 @@ def test_handle_free_unknown_session() -> None:
     # Assert
     assert response.status == 404
     assert '"status": "error"' in response.text
+
 
 def test_handle_free_device_not_owned() -> None:
     # Arrange
@@ -709,6 +739,7 @@ def test_handle_status_empty() -> None:
     # Assert
     assert response.status == 200
     assert response.text == '{"sessions": []}'
+
 
 def test_handle_status_active_session() -> None:
     # Arrange
@@ -772,6 +803,7 @@ def test_start_server(monkeypatch) -> None:
         "host": "0.0.0.0",
         "port": 8082,
     }
+
 
 @pytest.mark.parametrize("port", ["abc", "0", "65536"])
 def test_start_server_invalid_port(port: str) -> None:
