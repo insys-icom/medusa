@@ -172,9 +172,10 @@ def test_send_lock_invalid_session_id(
 
 # Tests for free
 def test_free_success(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Arrange
+    caplog.set_level("INFO")
     request_data: dict[str, object] = {}
 
     def fake_post(url: str, json: dict, timeout: int) -> FakeResponse:
@@ -200,7 +201,7 @@ def test_free_success(
         },
         "timeout": 5,
     }
-    assert "Freed dependencies:" in capsys.readouterr().out
+    assert "Freed dependencies:" in caplog.text
 
 
 def test_free_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
