@@ -441,7 +441,9 @@ def test_server_depmgr_validate_lock_confirmation_invalid_status(
         depmgr._validate_lock_confirmation(data, suite, set())
 
 
-def test_server_depmgr_validate_lock_confirmation_valid(stage, suite) -> None:
+def test_server_depmgr_validate_lock_confirmation_invalid_fields(
+    stage, suite
+) -> None:
     # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
     data = {
@@ -642,7 +644,7 @@ def test_server_depmgr_send_free_request_success(stage, monkeypatch) -> None:
     response = depmgr._send_free_request(payload)
 
     # Assert
-    response.status_code == 200
+    assert response.status_code == 200
 
 
 def test_server_depmgr_send_free_request_session_not_found(
