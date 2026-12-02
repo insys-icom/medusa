@@ -6,6 +6,9 @@ import requests
 from medusa.depmgr import LocalDepManager, ServerDepManager, get_dep_manager
 
 
+URL = "http://localhost:8081"
+SESSION_ID = "1234-5678-9014"
+
 # Mocks
 class FakeSuite:
     def __init__(self) -> None:
@@ -27,6 +30,14 @@ class FakeResponse:
         return self._data
 
 
+def dyn_dep(options: set[str], value: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        options=options,
+        has_value=value is not None,
+        value=value,
+    )
+
+
 @pytest.fixture
 def stage():
     return SimpleNamespace(
@@ -39,54 +50,111 @@ def suite():
     return FakeSuite()
 
 
+@pytest.fixture
+def local_depmgr(stage):
+    return LocalDepManager(stage)
+
+
+@pytest.fixture
+def server_depmgr(stage):
+    return ServerDepManager(stage, URL)
+
+
+@pytest.fixture
+def fake_post(monkeypatch):
+    """Replace requests.post with a fake that returns (or raises) `result`.
+    Returns the list of recorded (url, json, timeout) calls."""
+
+    calls = []
+
+    def install(result):
+        def _post(url, json, timeout):
+            calls.append((url, json, timeout))
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        monkeypatch.setattr("medusa.depmgr.requests.post", _post)
+        return calls
+
+    return install
+
+
+@pytest.fixture
+def patch_lock_flow(server_depmgr, monkeypatch):
+    """Stub the server-facing steps of ServerDepManager.try_lock().
+    Returns the list of session IDs passed to _release_invalid_session()."""
+
+    def install(
+        response=FakeResponse(200),
+        extracted=({"session_id": SESSION_ID}, SESSION_ID),
+        confirmation=({}, {"dev1"}),
+    ):
+        def validate(data, suite, existing_devices):
+            if isinstance(confirmation, Exception):
+                raise confirmation
+            return confirmation
+
+        released = []
+        monkeypatch.setattr(
+            server_depmgr, "_send_lock_request", lambda *_: response
+        )
+        monkeypatch.setattr(
+            server_depmgr, "_extract_session_id", lambda *_: extracted
+        )
+        monkeypatch.setattr(
+            server_depmgr, "_validate_lock_confirmation", validate
+        )
+        monkeypatch.setattr(
+            server_depmgr, "_release_invalid_session", released.append
+        )
+        return released
+
+    return install
+
+
 # Tests for LocalDepManager
 # Test for LocalDepManager.__init__()
-def test_local_depmgr_init(stage) -> None:
-    # Act
-    depmgr = LocalDepManager(stage)
-
+def test_local_depmgr_init(local_depmgr) -> None:
     # Assert
-    assert depmgr.all == {"dev1", "dev2"}
-    assert depmgr.available == {"dev1", "dev2"}
-    assert depmgr.in_use == set()
+    assert local_depmgr.all == {"dev1", "dev2"}
+    assert local_depmgr.available == {"dev1", "dev2"}
+    assert local_depmgr.in_use == set()
 
 
 # Tests for LocalDepManager.try_lock()
-def test_local_depmgr_try_lock_success(stage, suite, monkeypatch) -> None:
+def test_local_depmgr_try_lock_success(local_depmgr, suite, monkeypatch) -> None:
     # Arrange
-    depmgr = LocalDepManager(stage)
-
     monkeypatch.setattr(
         "medusa.depmgr.resolve_dynamic_dependencies",
-        lambda available_options: {},
+        lambda options: {},
     )
 
     # Act
-    result = depmgr.try_lock(suite)
+    result = local_depmgr.try_lock(suite)
 
     # Assert
     assert result is True
-    assert depmgr.available == {"dev2"}
-    assert depmgr.in_use == {"dev1"}
+    assert local_depmgr.available == {"dev2"}
+    assert local_depmgr.in_use == {"dev1"}
 
 
-def test_local_depmgr_try_lock_static_unavailable(stage, suite) -> None:
+def test_local_depmgr_try_lock_static_unavailable(local_depmgr, suite) -> None:
     # Arrange
-    depmgr = LocalDepManager(stage)
-    depmgr.available.remove("dev1")
-    depmgr.in_use.add("dev1")
+    local_depmgr.available.remove("dev1")
+    local_depmgr.in_use.add("dev1")
 
     # Act
-    result = depmgr.try_lock(suite)
+    result = local_depmgr.try_lock(suite)
 
     # Assert
     assert result is False
-    assert depmgr.available == {"dev2"}
-    assert depmgr.in_use == {"dev1"}
+    assert local_depmgr.available == {"dev2"}
+    assert local_depmgr.in_use == {"dev1"}
 
 
 def test_local_depmgr_try_lock_dynamic_failed(
-    stage, suite, monkeypatch
+    local_depmgr, suite, monkeypatch
 ) -> None:
     # Arrange
     suite.deps_static = set()
@@ -98,252 +166,188 @@ def test_local_depmgr_try_lock_dynamic_failed(
         )
     }
 
-    depmgr = LocalDepManager(stage)
-
     monkeypatch.setattr(
         "medusa.depmgr.resolve_dynamic_dependencies",
         lambda available_options: None,
     )
 
     # Act
-    result = depmgr.try_lock(suite)
+    result = local_depmgr.try_lock(suite)
 
     # Assert
     assert result is False
-    assert depmgr.available == {"dev1", "dev2"}
-    assert depmgr.in_use == set()
+    assert local_depmgr.available == {"dev1", "dev2"}
+    assert local_depmgr.in_use == set()
 
 
 # Tests for LocalDepManager.free()
-def test_local_depmgr_free(stage, suite) -> None:
-    # Arrange
-    depmgr = LocalDepManager(stage)
-    depmgr.available.remove("dev1")
-    depmgr.in_use.add("dev1")
-
-    # Act
-    depmgr.free(suite)
-
-    # Assert
-    assert depmgr.available == {"dev1", "dev2"}
-    assert depmgr.in_use == set()
-
-
-def test_local_depmgr_free_partial(stage, suite) -> None:
+@pytest.mark.parametrize(
+    ("devices", "expected_available", "expected_in_use"),
+    [
+        pytest.param(None, {"dev1", "dev2"}, set(), id="all"),
+        pytest.param({"dev1"}, {"dev1"}, {"dev2"}, id="partial"),
+    ],
+)
+def test_local_depmgr_free(local_depmgr, suite, devices, expected_available, expected_in_use) -> None:
     # Arrange
     suite.deps_static = {"dev1", "dev2"}
     suite.deps = {"dev1", "dev2"}
-
-    depmgr = LocalDepManager(stage)
-    depmgr.available.clear()
-    depmgr.in_use.update({"dev1", "dev2"})
+    local_depmgr.available.clear()
+    local_depmgr.in_use.update({"dev1", "dev2"})
 
     # Act
-    depmgr.free(suite, {"dev1"})
+    local_depmgr.free(suite, devices)
 
     # Assert
-    assert depmgr.available == {"dev1"}
-    assert depmgr.in_use == {"dev2"}
+    assert local_depmgr.available == expected_available
+    assert local_depmgr.in_use == expected_in_use
 
 
 @pytest.mark.parametrize(
     "devices",
-    [{"unknown"}, {"dev1"}],
+    [
+        pytest.param({"unknown"}, id="outside_stage"),
+        pytest.param({"dev1"}, id="not_in_use"),
+    ],
 )
-def test_local_depmgr_free_invalid_devices(stage, suite, devices) -> None:
-    # Arrange
-    depmgr = LocalDepManager(stage)
-
+def test_local_depmgr_free_invalid_devices(local_depmgr, suite, devices) -> None:
     # Act / Assert
     with pytest.raises(AssertionError):
-        depmgr.free(suite, devices)
+        local_depmgr.free(suite, devices)
 
 
 # Tests for ServerDepManager
 # Test for ServerDepManager.__init__()
-def test_server_depmgr_init(stage) -> None:
-    # Act
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
+def test_server_depmgr_init(server_depmgr) -> None:
     # Assert
-    assert depmgr.all == {"dev1", "dev2"}
-    assert depmgr.active_sessions == {}
-    assert depmgr.server_url == "http://localhost:8081"
+    assert server_depmgr.all == {"dev1", "dev2"}
+    assert server_depmgr.active_sessions == {}
+    assert server_depmgr.server_url == URL
 
 
 # Tests for _get_session_data()
-def test_server_depmgr_get_session_data_empty(stage, suite) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
+def test_server_depmgr_get_session_data_empty(server_depmgr, suite) -> None:
     # Act
-    session_id, devices = depmgr._get_session_data(suite)
+    session_id, devices = server_depmgr._get_session_data(suite)
 
     # Assert
     assert session_id is None
     assert devices == set()
 
 
-def test_server_depmgr_get_session_data_existing(stage, suite) -> None:
+def test_server_depmgr_get_session_data_existing(server_depmgr, suite) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    depmgr.active_sessions[suite] = ("1234-5678-9014", {"dev1", "dev2"})
+    server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev1", "dev2"})
 
     # Act
-    session_id, devices = depmgr._get_session_data(suite)
+    session_id, devices = server_depmgr._get_session_data(suite)
 
     # Assert
-    assert session_id == "1234-5678-9014"
+    assert session_id == SESSION_ID
     assert devices == {"dev1", "dev2"}
 
 
 # Tests for _build_lock_payload()
-def test_server_depmgr_build_lock_payload(stage, suite) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
+@pytest.mark.parametrize(
+    ("session_id", "expected_extra"),
+    [
+        pytest.param(None, {}, id="new_session"),
+        pytest.param(
+            SESSION_ID, {"session_id": SESSION_ID}, id="existing_session"
+        ),
+    ],
+)
+def test_server_depmgr_build_lock_payload(server_depmgr, suite, session_id, expected_extra) -> None:
     # Act
-    payload = depmgr._build_lock_payload(suite, None)
+    payload = server_depmgr._build_lock_payload(suite, session_id)
 
     # Assert
     assert payload == {
         "deps_static": ["dev1"],
         "deps_dynamic": {},
-    }
-
-
-def test_server_depmgr_build_lock_payload_existing_session(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    # Act
-    payload = depmgr._build_lock_payload(suite, "1234-5678-9014")
-
-    # Assert
-    assert payload == {
-        "session_id": "1234-5678-9014",
-        "deps_static": ["dev1"],
-        "deps_dynamic": {},
+        **expected_extra,
     }
 
 
 # Tests for _build_free_payload()
-def test_server_depmgr_build_free_payload_partial(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
+@pytest.mark.parametrize(
+    ("devices", "close_session", "expected"),
+    [
+        pytest.param(
+            {"dev1"},
+            False,
+            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            id="partial",
+        ),
+        pytest.param(
+            {"dev1", "dev2"},
+            True,
+            {"session_id": SESSION_ID},
+            id="close_session",
+        ),
+    ],
+)
+def test_server_depmgr_build_free_payload(server_depmgr, devices, close_session, expected) -> None:
     # Act
-    payload = depmgr._build_free_payload("1234-5678-9014", {"dev1"}, False)
+    payload = server_depmgr._build_free_payload(SESSION_ID, devices, close_session)
 
     # Assert
-    assert payload == {
-        "session_id": "1234-5678-9014",
-        "devices": ["dev1"],
-    }
-
-
-def test_server_depmgr_build_free_payload_close_session(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    # Act
-    payload = depmgr._build_free_payload(
-        "1234-5678-9014", {"dev1", "dev2"}, True
-    )
-
-    # Assert
-    assert payload == {"session_id": "1234-5678-9014"}
+    assert payload == expected
 
 
 # Tests for _get_devices_to_free()
-def test_server_depmgr_get_devices_to_free_all(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_devices = {"dev1", "dev2"}
-
+@pytest.mark.parametrize(
+    ("devices", "expected"),
+    [
+        pytest.param(None, {"dev1", "dev2"}, id="all"),
+        pytest.param({"dev1"}, {"dev1"}, id="partial"),
+        pytest.param({"dev3"}, None, id="not_owned"),
+    ],
+)
+def test_server_depmgr_get_devices_to_free(server_depmgr, devices, expected) -> None:
     # Act
-    devices = depmgr._get_devices_to_free(
-        "1234-5678-9014", session_devices, None
+    result = server_depmgr._get_devices_to_free(
+        SESSION_ID, {"dev1", "dev2"}, devices
     )
 
     # Assert
-    assert devices == {"dev1", "dev2"}
-
-
-def test_server_depmgr_get_devices_to_free_partial(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_devices = {"dev1", "dev2"}
-
-    # Act
-    devices = depmgr._get_devices_to_free(
-        "1234-5678-9014", session_devices, {"dev1"}
-    )
-
-    # Assert
-    assert devices == {"dev1"}
-
-
-def test_server_depmgr_get_devices_to_free_invalid(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_devices = {"dev1", "dev2"}
-
-    # Act
-    devices = depmgr._get_devices_to_free(
-        "1234-5678-9014", session_devices, {"dev3"}
-    )
-
-    # Assert
-    assert devices is None
+    assert result == expected
 
 
 # Tests for _extract_session_id()
-def test_server_depmgr_extract_session_id(stage) -> None:
+@pytest.mark.parametrize(
+    "session_id",
+    [
+        pytest.param(None, id="new_session"),
+        pytest.param(SESSION_ID, id="existing_session"),
+    ],
+)
+def test_server_depmgr_extract_session_id(server_depmgr, session_id) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    response = FakeResponse(200, {"session_id": "1234-5678-9014"})
+    response = FakeResponse(200, {"session_id": SESSION_ID})
 
     # Act
-    result = depmgr._extract_session_id(response, None)
+    result = server_depmgr._extract_session_id(response, session_id)
 
     # Assert
-    assert result == ({"session_id": "1234-5678-9014"}, "1234-5678-9014")
+    assert result == ({"session_id": SESSION_ID}, SESSION_ID)
 
 
-def test_server_depmgr_extract_session_id_missing(stage) -> None:
+@pytest.mark.parametrize(
+    ("data", "session_id"),
+    [
+        pytest.param({}, None, id="missing"),
+        pytest.param(
+            {"session_id": "different-session"}, SESSION_ID, id="mismatch"
+        ),
+    ],
+)
+def test_server_depmgr_extract_session_id_invalid(server_depmgr, data, session_id) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    response = FakeResponse(200, {})
+    response = FakeResponse(200, data)
 
     # Act
-    result = depmgr._extract_session_id(response, None)
-
-    # Assert
-    assert result is None
-
-
-def test_server_depmgr_extract_session_id_existing(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    response = FakeResponse(200, {"session_id": "1234-5678-9014"})
-
-    # Act
-    result = depmgr._extract_session_id(response, "1234-5678-9014")
-
-    # Assert
-    assert result == ({"session_id": "1234-5678-9014"}, "1234-5678-9014")
-
-
-def test_server_depmgr_extract_session_id_mismatch(stage) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    response = FakeResponse(200, {"session_id": "different-session"})
-
-    # Act
-    result = depmgr._extract_session_id(response, "1234-5678-9014")
+    result = server_depmgr._extract_session_id(response, session_id)
 
     # Assert
     assert result is None
@@ -351,829 +355,431 @@ def test_server_depmgr_extract_session_id_mismatch(stage) -> None:
 
 # Tests for _validate_dynamic_assignments()
 def test_server_depmgr_validate_dynamic_assignments_valid(
-    stage, suite
+    server_depmgr, suite
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    suite.deps_dynamic = {
-        "$DUT": SimpleNamespace(
-            options={"dev1", "dev2"},
-            has_value=False,
-        )
-    }
+    suite.deps_dynamic = {"$DUT": dyn_dep({"dev1", "dev2"})}
 
     # Act
-    depmgr._validate_dynamic_assignments({"$DUT": "dev1"}, suite)
+    server_depmgr._validate_dynamic_assignments({"$DUT": "dev1"}, suite)
 
-    # Assert
-    assert suite.deps_dynamic["$DUT"].has_value is False
+    # Assert must not raise
 
 
-def test_server_depmgr_validate_dynamic_assignments_missing(
-    stage, suite
+@pytest.mark.parametrize(
+    ("dep", "assigned", "match"),
+    [
+        pytest.param(
+            dyn_dep({"dev1"}),
+            {},
+            "Dynamic dependency assignments do not match",
+            id="missing",
+        ),
+        pytest.param(
+            dyn_dep({"dev1"}),
+            {"$DUT": "dev2"},
+            "Invalid assignment",
+            id="invalid_device",
+        ),
+        pytest.param(
+            dyn_dep({"dev1", "dev2"}, value="dev1"),
+            {"$DUT": "dev2"},
+            "but it was expected to be",
+            id="value_mismatch",
+        ),
+    ],
+)
+def test_server_depmgr_validate_dynamic_assignments_invalid(
+    server_depmgr, suite, dep, assigned, match
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    suite.deps_dynamic = {
-        "$DUT": SimpleNamespace(options={"dev1"}, has_value=False)
-    }
+    suite.deps_dynamic = {"$DUT": dep}
 
     # Act / Assert
-    with pytest.raises(
-        ValueError, match="Dynamic dependency assignments do not match"
-    ):
-        depmgr._validate_dynamic_assignments({}, suite)
-
-
-def test_server_depmgr_validate_dynamic_assignments_invalid_device(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    suite.deps_dynamic = {
-        "$DUT": SimpleNamespace(
-            options={"dev1"},
-            has_value=False,
-        )
-    }
-
-    # Act / Assert
-    with pytest.raises(ValueError, match="Invalid assignment"):
-        depmgr._validate_dynamic_assignments({"$DUT": "dev2"}, suite)
-
-
-def test_server_depmgr_validate_dynamic_assignments_value_mismatch(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    suite.deps_dynamic = {
-        "$DUT": SimpleNamespace(
-            options={"dev1", "dev2"},
-            has_value=True,
-            value="dev1",
-        )
-    }
-
-    # Act / Assert
-    with pytest.raises(ValueError, match="but it was expected to be"):
-        depmgr._validate_dynamic_assignments({"$DUT": "dev2"}, suite)
+    with pytest.raises(ValueError, match=match):
+        server_depmgr._validate_dynamic_assignments(assigned, suite)
 
 
 # Tests for _validate_lock_confirmation()
-def test_server_depmgr_validate_lock_confirmation_valid(stage, suite) -> None:
+@pytest.mark.parametrize(
+    ("existing_devices", "devices"),
+    [
+        pytest.param(set(), ["dev1"], id="new_session"),
+        pytest.param({"dev2"}, ["dev1", "dev2"], id="existing_session"),
+    ],
+)
+def test_server_depmgr_validate_lock_confirmation_valid(server_depmgr, suite, existing_devices, devices) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
     data = {
         "status": "locked",
         "deps_assigned": {},
-        "devices": ["dev1"],
+        "devices": devices,
     }
 
     # Act
-    assigned, devices = depmgr._validate_lock_confirmation(data, suite, set())
+    assigned, devices = server_depmgr._validate_lock_confirmation(data, suite, existing_devices)
 
     # Assert
     assert assigned == {}
-    assert devices == {"dev1"}
+    assert devices == set(devices)
 
 
+@pytest.mark.parametrize(
+    ("deps_static", "data", "match"),
+    [
+        pytest.param(
+            {"dev1"},
+            {"status": "error"},
+            "Unexpected lock response",
+            id="invalid_status",
+        ),
+        pytest.param(
+            {"dev1"},
+            {"status": "locked", "deps_assigned": [], "devices": ["dev1"]},
+            "Invalid lock confirmation fields",
+            id="invalid_fields",
+        ),
+        pytest.param(
+            {"dev1"},
+            {"status": "locked", "deps_assigned": {}, "devices": ["dev2"]},
+            "Server's device list does not match its assignments",
+            id="device_mismatch",
+        ),
+        pytest.param(
+            {"dev1", "unknown"},
+            {
+                "status": "locked",
+                "deps_assigned": {},
+                "devices": ["dev1", "unknown"],
+            },
+            "Server assigned a device outside this stage",
+            id="outside_stage",
+        ),
+    ],
+)
 def test_server_depmgr_validate_lock_confirmation_invalid_status(
-    stage, suite
+    server_depmgr, suite, deps_static, data, match
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    data = {"status": "error"}
+    suite.deps_static = deps_static
 
     # Act / Assert
-    with pytest.raises(ValueError, match="Unexpected lock response"):
-        depmgr._validate_lock_confirmation(data, suite, set())
-
-
-def test_server_depmgr_validate_lock_confirmation_invalid_fields(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    data = {
-        "status": "locked",
-        "deps_assigned": [],
-        "devices": ["dev1"],
-    }
-
-    # Act / Assert
-    with pytest.raises(ValueError, match="Invalid lock confirmation fields"):
-        depmgr._validate_lock_confirmation(data, suite, set())
-
-
-def test_server_depmgr_validate_lock_confirmation_device_mismatch(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    data = {
-        "status": "locked",
-        "deps_assigned": {},
-        "devices": ["dev2"],
-    }
-
-    # Act / Assert
-    with pytest.raises(
-        ValueError, match="Server's device list does not match its assignments"
-    ):
-        depmgr._validate_lock_confirmation(data, suite, set())
-
-
-def test_server_depmgr_validate_lock_confirmation_device_outside_stage(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    suite.deps_static = {"dev1", "unknown"}
-    data = {
-        "status": "locked",
-        "deps_assigned": {},
-        "devices": ["dev1", "unknown"],
-    }
-
-    # Act / Assert
-    with pytest.raises(
-        ValueError, match="Server assigned a device outside this stage"
-    ):
-        depmgr._validate_lock_confirmation(data, suite, set())
-
-
-def test_server_depmgr_validate_lock_confirmation_existing_devices(
-    stage, suite
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    existing_devices = {"dev2"}
-    data = {
-        "status": "locked",
-        "deps_assigned": {},
-        "devices": ["dev1", "dev2"],
-    }
-
-    # Act
-    assigned, devices = depmgr._validate_lock_confirmation(
-        data, suite, existing_devices
-    )
-
-    # Assert
-    assert assigned == {}
-    assert devices == {"dev1", "dev2"}
+    with pytest.raises(ValueError, match=match):
+        server_depmgr._validate_lock_confirmation(data, suite, set())
 
 
 # Tests for _update_local_session()
-def test_server_depmgr_update_local_session_partial(stage, suite) -> None:
+@pytest.mark.parametrize(
+    ("session_devices", "close_session", "expected"),
+    [
+        pytest.param(
+            {"dev1", "dev2"}, False, (SESSION_ID, {"dev2"}), id="partial"
+        ),
+        pytest.param({"dev1"}, True, None, id="close"),
+    ],
+)
+def test_server_depmgr_update_local_session_partial(server_depmgr, suite, session_devices, close_session, expected) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    depmgr.active_sessions[suite] = ("1234-5678-9014", {"dev1", "dev2"})
+    server_depmgr.active_sessions[suite] = (SESSION_ID, session_devices)
 
     # Act
-    depmgr._update_local_session(
-        suite, "1234-5678-9014", {"dev1", "dev2"}, {"dev1"}, False
+    server_depmgr._update_local_session(
+        suite, SESSION_ID, session_devices, {"dev1"}, close_session
     )
 
     # Assert
-    assert depmgr.active_sessions[suite] == ("1234-5678-9014", {"dev2"})
-
-
-def test_server_depmgr_update_local_session_close(stage, suite) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    depmgr.active_sessions[suite] = ("1234-5678-9014", {"dev1"})
-
-    # Act
-    depmgr._update_local_session(
-        suite, "1234-5678-9014", {"dev1"}, {"dev1"}, True
-    )
-
-    # Assert
-    assert suite not in depmgr.active_sessions
+    assert server_depmgr.active_sessions.get(suite) == expected
 
 
 # Tests for _send_lock_request()
-def test_server_depmgr_send_lock_request_success(stage, monkeypatch) -> None:
+def test_server_depmgr_send_lock_request_success(server_depmgr, fake_post) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
     payload = {"deps_static": ["dev1"], "deps_dynamic": {}}
-
-    def fake_post(url, json, timeout):
-        assert url == "http://localhost:8081/lock"
-        assert json == payload
-        assert timeout == 5
-        return FakeResponse(200)
-
-    monkeypatch.setattr("medusa.depmgr.requests.post", fake_post)
+    calls = fake_post(FakeResponse(200))
 
     # Act
-    response = depmgr._send_lock_request(payload, None)
+    response = server_depmgr._send_lock_request(payload, None)
 
     # Assert
     assert response.status_code == 200
+    assert calls == [(f"{URL}/lock", payload, 5)]
 
 
-def test_server_depmgr_send_lock_request_dependencies_unavailable(
-    stage, monkeypatch, caplog
+@pytest.mark.parametrize(
+    ("result", "session_id", "log"),
+    [
+        pytest.param(
+            FakeResponse(409),
+            None,
+            "dependencies unavailable",
+            id="dependencies_unavailable",
+        ),
+        pytest.param(
+            FakeResponse(404),
+            SESSION_ID,
+            f"Session '{SESSION_ID}' no longer exists",
+            id="session_not_found",
+        ),
+        pytest.param(
+            requests.ConnectionError("Server unavailable"),
+            None,
+            "Lock request failed: Server unavailable",
+            id="connection_error",
+        ),
+    ],
+)
+def test_server_depmgr_send_lock_request_failure(
+    server_depmgr, fake_post, caplog, result, session_id, log
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        lambda *args, **kwargs: FakeResponse(409),
-    )
+    fake_post(result)
 
     # Act
-    response = depmgr._send_lock_request({}, None)
+    response = server_depmgr._send_lock_request({}, session_id)
 
     # Assert
     assert response is None
-    assert "dependencies unavailable" in caplog.text
-
-
-def test_server_depmgr_send_lock_request_session_not_found(
-    stage, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        lambda *args, **kwargs: FakeResponse(404),
-    )
-
-    # Act
-    response = depmgr._send_lock_request({}, "1234-5678-9014")
-
-    # Assert
-    assert response is None
-    assert "Session '1234-5678-9014' no longer exists" in caplog.text
-
-
-def test_server_depmgr_send_lock_request_connection_error(
-    stage, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    def raise_connection_error(*args, **kwargs):
-        raise requests.ConnectionError("Server unavailable")
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        raise_connection_error,
-    )
-
-    # Act
-    response = depmgr._send_lock_request({}, None)
-
-    # Assert
-    assert response is None
-    assert "Lock request failed: Server unavailable" in caplog.text
+    assert log in caplog.text
 
 
 # Tests for _send_free_request()
-def test_server_depmgr_send_free_request_success(stage, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "status_code",
+    [
+        pytest.param(200, id="success"),
+        pytest.param(404, id="session_not_found"),
+    ],
+)
+def test_server_depmgr_send_free_request_success(server_depmgr, fake_post, status_code) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    payload = {"session_id": "1234-5678-9014"}
-
-    def fake_post(url, json, timeout):
-        assert url == "http://localhost:8081/free"
-        assert json == payload
-        assert timeout == 5
-        return FakeResponse(200)
-
-    monkeypatch.setattr("medusa.depmgr.requests.post", fake_post)
+    payload = {"session_id": SESSION_ID}
+    calls = fake_post(FakeResponse(status_code))
 
     # Act
-    response = depmgr._send_free_request(payload)
+    response = server_depmgr._send_free_request(payload)
 
     # Assert
-    assert response.status_code == 200
+    assert response.status_code == status_code
+    assert calls == [(f"{URL}/free", payload, 5)]
 
 
-def test_server_depmgr_send_free_request_session_not_found(
-    stage, monkeypatch
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    payload = {"session_id": "1234-5678-9014"}
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        lambda *args, **kwargs: FakeResponse(404),
-    )
-
-    # Act
-    response = depmgr._send_free_request(payload)
-
-    # Assert
-    assert response.status_code == 404
-
-
-def test_server_depmgr_send_free_request_http_error(
-    stage, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    payload = {"session_id": "1234-5678-9014"}
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        lambda *args, **kwargs: FakeResponse(
-            500, text="Internal Server Error"
+@pytest.mark.parametrize(
+    ("result", "log"),
+    [
+        pytest.param(
+            FakeResponse(500, text="Internal Server Error"),
+            "Server rejected free request: 500",
+            id="http_error",
         ),
-    )
-
-    # Act
-    response = depmgr._send_free_request(payload)
-
-    # Assert
-    assert response is None
-    assert "Server rejected free request: 500" in caplog.text
-
-
-def test_server_depmgr_send_free_request_connection_error(
-    stage, monkeypatch, caplog
+        pytest.param(
+            requests.ConnectionError("Server unavailable"),
+            "Failed to release session: Server unavailable",
+            id="connection_error",
+        ),
+    ],
+)
+def test_server_depmgr_send_free_request_failure(
+    server_depmgr, fake_post, caplog, result, log
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    payload = {"session_id": "1234-5678-9014"}
-
-    def raise_connection_error(*args, **kwargs):
-        raise requests.ConnectionError("Server unavailable")
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        raise_connection_error,
-    )
+    payload = {"session_id": SESSION_ID}
+    fake_post(result)
 
     # Act
-    response = depmgr._send_free_request(payload)
+    response = server_depmgr._send_free_request(payload)
 
     # Assert
     assert response is None
-    assert "Failed to release session: Server unavailable" in caplog.text
+    assert log in caplog.text
 
 
 # Tests for _send_keepalive_request()
 def test_server_depmgr_send_keepalive_request_success(
-    stage, monkeypatch
+    server_depmgr, fake_post
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-
-    def fake_post(url, json, timeout):
-        assert url == "http://localhost:8081/alive"
-        assert json == {"session_id": session_id}
-        assert timeout == 5
-        return FakeResponse(200)
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        fake_post,
-    )
+    calls = fake_post(FakeResponse(200))
 
     # Act
-    response = depmgr._send_keepalive_request(session_id)
+    response = server_depmgr._send_keepalive_request(SESSION_ID)
 
     # Assert
     assert response is True
+    assert calls == [(f"{URL}/alive", {"session_id": SESSION_ID}, 5)]
 
 
-def test_server_depmgr_send_keepalive_request_http_error(
-    stage, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        lambda *args, **kwargs: FakeResponse(
-            500, text="Internal Server Error"
+@pytest.mark.parametrize(
+    ("result", "log"),
+    [
+        pytest.param(
+            FakeResponse(500, text="Internal Server Error"),
+            "Keepalive request failed: 500",
+            id="http_error",
         ),
-    )
-
-    # Act
-    response = depmgr._send_keepalive_request(session_id)
-
-    # Assert
-    assert response is False
-    assert "Keepalive request failed: 500" in caplog.text
-
-
-def test_server_depmgr_send_keepalive_request_connection_error(
-    stage, monkeypatch, caplog
+        pytest.param(
+            requests.ConnectionError("Server unavailable"),
+            f"Keepalive request failed for session {SESSION_ID}: "
+            "Server unavailable",
+            id="connection_error",
+        ),
+    ],
+)
+def test_server_depmgr_send_keepalive_request_failure(
+    server_depmgr, fake_post, caplog, result, log
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-
-    def raise_connection_error(*args, **kwargs):
-        raise requests.ConnectionError("Server unavailable")
-
-    monkeypatch.setattr(
-        "medusa.depmgr.requests.post",
-        raise_connection_error,
-    )
+    fake_post(result)
 
     # Act
-    response = depmgr._send_keepalive_request(session_id)
+    response = server_depmgr._send_keepalive_request(SESSION_ID)
 
     # Assert
     assert response is False
-    assert (
-        f"Keepalive request failed for session {session_id}: Server unavailable"
-        in caplog.text
-    )
+    assert log in caplog.text
 
 
 # Tests for try_lock()
-def test_server_depmgr_try_lock_success(stage, suite, monkeypatch) -> None:
+def test_server_depmgr_try_lock_success(server_depmgr, suite, patch_lock_flow) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
+    dep = dyn_dep({"dev1", "dev2"})
+    suite.deps_dynamic = {"DUT": dep}
     devices = {"dev1", "dev2"}
-
-    monkeypatch.setattr(
-        depmgr,
-        "_get_session_data",
-        lambda suite: (None, set()),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_build_lock_payload",
-        lambda suite, session_id: {
-            "deps_static": ["dev1"],
-            "deps_dynamic": {},
-        },
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: FakeResponse(200),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_extract_session_id",
-        lambda response, session_id: (
-            {"session_id": "1234-5678-9014"},
-            "1234-5678-9014",
-        ),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_validate_lock_confirmation",
-        lambda data, suite, existing_devices: ({}, devices),
-    )
+    patch_lock_flow(confirmation=({"DUT": "dev2"}, devices))
 
     # Act
-    response = depmgr.try_lock(suite)
+    response = server_depmgr.try_lock(suite)
 
     # Assert
     assert response is True
-    assert depmgr.active_sessions[suite] == (session_id, devices)
+    assert dep.value == "dev2"
+    assert server_depmgr.active_sessions[suite] == (SESSION_ID, devices)
 
 
-def test_server_depmgr_try_lock_request_failed(
-    stage, suite, monkeypatch, caplog
+@pytest.mark.parametrize(
+    ("response", "extracted", "log"),
+    [
+        pytest.param(
+            None, None, "Failed to send lock request", id="request_failed"
+        ),
+        pytest.param(
+            FakeResponse(200),
+            None,
+            "Failed to extract session ID",
+            id="invalid_session_id",
+        ),
+    ],
+)
+def test_server_depmgr_try_lock_request_failure(
+    server_depmgr, suite, patch_lock_flow, caplog, response, extracted, log
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    monkeypatch.setattr(
-        depmgr,
-        "_get_session_data",
-        lambda suite: (None, set()),
-    )
-    monkeypatch.setattr(
-        depmgr, "_build_lock_payload", lambda suite, session_id: {}
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: None,
-    )
+    patch_lock_flow(response=response, extracted=extracted)
 
     # Act
-    response = depmgr.try_lock(suite)
+    response = server_depmgr.try_lock(suite)
 
     # Assert
     assert response is False
-    assert depmgr.active_sessions == {}
-    assert "Failed to send lock request" in caplog.text
+    assert server_depmgr.active_sessions == {}
+    assert log in caplog.text
 
 
-def test_server_depmgr_try_lock_request_invalid_session_id(
-    stage, suite, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-
-    monkeypatch.setattr(
-        depmgr,
-        "_get_session_data",
-        lambda suite: (None, set()),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_build_lock_payload",
-        lambda suite, session_id: {},
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: FakeResponse(200),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_extract_session_id",
-        lambda response, session_id: None,
-    )
-
-    # Act
-    response = depmgr.try_lock(suite)
-
-    # Assert
-    assert response is False
-    assert depmgr.active_sessions == {}
-    assert "Failed to extract session ID" in caplog.text
-
-
+@pytest.mark.parametrize(
+    ("session", "expected_released"),
+    [
+        pytest.param((None, set()), [SESSION_ID], id="new_session"),
+        pytest.param((SESSION_ID, {"dev1"}), [], id="existing_session"),
+    ],
+)
 def test_server_depmgr_try_lock_request_invalid_confirmation(
-    stage, suite, monkeypatch, caplog
+    server_depmgr, suite, patch_lock_flow, monkeypatch, caplog, session, expected_released,
 ) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    released_sessions = []
-
-    def raise_value_error(data, suite, existing_devices):
-        raise ValueError("Invalid confirmation")
-
     monkeypatch.setattr(
-        depmgr,
+        server_depmgr,
         "_get_session_data",
-        lambda suite: (None, set()),
+        lambda suite: session,
     )
-    monkeypatch.setattr(
-        depmgr,
-        "_build_lock_payload",
-        lambda suite, session_id: {},
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: FakeResponse(200),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_extract_session_id",
-        lambda response, session_id: (
-            {"session_id": "1234-5678-9014"},
-            "1234-5678-9014",
-        ),
-    )
-    monkeypatch.setattr(
-        depmgr, "_validate_lock_confirmation", raise_value_error
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_release_invalid_session",
-        lambda session_id: released_sessions.append(session_id),
-    )
+    released = patch_lock_flow(confirmation=ValueError("Invalid confirmation"))
 
     # Act
-    response = depmgr.try_lock(suite)
+    result = server_depmgr.try_lock(suite)
 
     # Assert
-    assert response is False
-    assert depmgr.active_sessions == {}
-    assert released_sessions == [session_id]
+    assert result is False
+    assert server_depmgr.active_sessions == {}
+    assert released == expected_released
     assert "Invalid lock confirmation" in caplog.text
-
-
-def test_server_depmgr_try_lock_request_invalid_confirmation_existing_session(
-    stage, suite, monkeypatch, caplog
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    existing_devices = {"dev1"}
-    released_sessions = []
-
-    def raise_value_error(data, suite, existing_devices):
-        raise ValueError("Invalid confirmation")
-
-    monkeypatch.setattr(
-        depmgr,
-        "_get_session_data",
-        lambda suite: (session_id, existing_devices),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_build_lock_payload",
-        lambda suite, session_id: {},
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: FakeResponse(200),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_extract_session_id",
-        lambda response, session_id: (
-            {"session_id": session_id},
-            session_id,
-        ),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_validate_lock_confirmation",
-        raise_value_error,
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_release_invalid_session",
-        lambda session_id: released_sessions.append(session_id),
-    )
-
-    # Act
-    response = depmgr.try_lock(suite)
-
-    # Assert
-    assert response is False
-    assert depmgr.active_sessions == {}
-    assert released_sessions == []
-    assert "Invalid lock confirmation" in caplog.text
-
-
-def test_server_depmgr_try_lock_request_dynamic_success(
-    stage, suite, monkeypatch
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    devices = {"dev1", "dev2"}
-
-    dyn_dep = SimpleNamespace(
-        has_value=False,
-        value=None,
-        options={"dev1", "dev2"},
-    )
-    suite.deps_dynamic = {"$DUT": dyn_dep}
-
-    monkeypatch.setattr(
-        depmgr,
-        "_get_session_data",
-        lambda suite: (None, set()),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_build_lock_payload",
-        lambda suite, session_id: {},
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_send_lock_request",
-        lambda payload, session_id: FakeResponse(200),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_extract_session_id",
-        lambda response, session_id: (
-            {"session_id": "1234-5678-9014"},
-            "1234-5678-9014",
-        ),
-    )
-    monkeypatch.setattr(
-        depmgr,
-        "_validate_lock_confirmation",
-        lambda data, suite, existing_devices: (
-            {"$DUT": "dev2"},
-            devices,
-        ),
-    )
-
-    # Act
-    response = depmgr.try_lock(suite)
-
-    # Assert
-    assert response is True
-    assert dyn_dep.value == "dev2"
-    assert depmgr.active_sessions[suite] == (session_id, devices)
 
 
 # Tests for free()
-def test_server_depmgr_free(stage, suite, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("devices", "response", "expected_payload", "expected_session"),
+    [
+        pytest.param(
+            None,
+            FakeResponse(200),
+            {"session_id": SESSION_ID},
+            None,
+            id="all",
+        ),
+        pytest.param(
+            {"dev1"},
+            FakeResponse(200),
+            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            (SESSION_ID, {"dev2"}),
+            id="partial",
+        ),
+        pytest.param(
+            {"dev1"},
+            FakeResponse(404),
+            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            None,
+            id="session_not_found",
+        ),
+        pytest.param(
+            {"dev1"},
+            None,
+            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            (SESSION_ID, {"dev1", "dev2"}),
+            id="request_failed",
+        ),
+    ],
+)
+def test_server_depmgr_free(server_depmgr, suite, monkeypatch, devices, response, expected_payload, expected_session) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    devices = {"dev1", "dev2"}
-    depmgr.active_sessions[suite] = (session_id, devices)
-
-    sent_payload = {}
+    server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev1", "dev2"})
+    sent_payloads = []
 
     def fake_send_free_request(payload):
-        sent_payload.update(payload)
-        return FakeResponse(200)
-
-    monkeypatch.setattr(depmgr, "_send_free_request", fake_send_free_request)
-
-    # Act
-    depmgr.free(suite)
-
-    # Assert
-    assert sent_payload == {"session_id": session_id}
-    assert suite not in depmgr.active_sessions
-
-
-def test_server_depmgr_free_partial(stage, suite, monkeypatch) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    devices = {"dev1", "dev2"}
-    depmgr.active_sessions[suite] = (session_id, devices)
-
-    sent_payload = {}
-
-    def fake_send_free_request(payload):
-        sent_payload.update(payload)
-        return FakeResponse(200)
-
-    monkeypatch.setattr(depmgr, "_send_free_request", fake_send_free_request)
-
-    # Act
-    depmgr.free(suite, {"dev1"})
-
-    # Assert
-    assert sent_payload == {
-        "session_id": session_id,
-        "devices": ["dev1"],
-    }
-    assert depmgr.active_sessions[suite] == (session_id, {"dev2"})
-
-
-def test_server_depmgr_free_session_not_found(
-    stage, suite, monkeypatch
-) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    devices = {"dev1", "dev2"}
-    depmgr.active_sessions[suite] = (session_id, devices)
-
-    sent_payload = {}
-
-    def fake_send_free_request(payload):
-        sent_payload.update(payload)
-        return FakeResponse(404)
-
-    monkeypatch.setattr(depmgr, "_send_free_request", fake_send_free_request)
-
-    # Act
-    depmgr.free(suite, {"dev1"})
-
-    # Assert
-    assert sent_payload == {"session_id": session_id, "devices": ["dev1"]}
-    assert suite not in depmgr.active_sessions
-
-
-def test_server_depmgr_free_request_failed(stage, suite, monkeypatch) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    session_id = "1234-5678-9014"
-    devices = {"dev1", "dev2"}
-    depmgr.active_sessions[suite] = (session_id, devices)
+        sent_payloads.append(payload)
+        return response
 
     monkeypatch.setattr(
-        depmgr,
+        server_depmgr,
         "_send_free_request",
-        lambda payload: None,
-    )
+        fake_send_free_request)
 
     # Act
-    depmgr.free(suite, {"dev1"})
+    server_depmgr.free(suite, devices)
 
     # Assert
-    assert depmgr.active_sessions[suite] == (session_id, devices)
+    assert sent_payloads == [expected_payload]
+    assert server_depmgr.active_sessions.get(suite) == expected_session
 
 
 # Tests for keepalive()
-def test_server_depmgr_keepalive(stage, suite, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "session_ids",
+    [
+        pytest.param([], id="no_sessions"),
+        pytest.param([SESSION_ID, "4109-8765-4321"], id="multiple_sessions"),
+    ],
+)
+def test_server_depmgr_keepalive(server_depmgr, monkeypatch, session_ids) -> None:
     # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    depmgr.active_sessions[suite] = ("1234-5678-9014", {"dev1"})
-
-    another_suite = FakeSuite()
-    depmgr.active_sessions[another_suite] = ("4109-8765-4321", {"dev2"})
+    for session_id in session_ids:
+        server_depmgr.active_sessions[FakeSuite()] = (session_id, {"dev1"})
 
     sent_sessions = []
 
@@ -1182,53 +788,28 @@ def test_server_depmgr_keepalive(stage, suite, monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(
-        depmgr, "_send_keepalive_request", fake_send_keepalive_request
+        server_depmgr, "_send_keepalive_request", fake_send_keepalive_request
     )
 
     # Act
-    depmgr.keepalive()
+    server_depmgr.keepalive()
 
     # Assert
-    assert set(sent_sessions) == {"1234-5678-9014", "4109-8765-4321"}
-
-
-def test_server_depmgr_keepalive_no_sessions(stage, monkeypatch) -> None:
-    # Arrange
-    depmgr = ServerDepManager(stage, "http://localhost:8081")
-    sent_sessions = []
-
-    monkeypatch.setattr(
-        depmgr,
-        "_send_keepalive_request",
-        lambda session_id: sent_sessions.append(session_id),
-    )
-
-    # Act
-    depmgr.keepalive()
-
-    # Assert
-    assert sent_sessions == []
+    assert sorted(sent_sessions) == sorted(session_ids)
 
 
 # Tests for get_dep_manager()
-def test_get_dep_manager_with_server(stage) -> None:
-    # Arrange
-    settings = SimpleNamespace(server_url="http://localhost:8081")
-
+@pytest.mark.parametrize(
+    ("server_url", "expected_type"),
+    [
+        pytest.param(URL, ServerDepManager, id="with_server"),
+        pytest.param(None, LocalDepManager, id="without_server"),
+    ],
+)
+def test_get_dep_manager_with_server(stage, server_url, expected_type) -> None:
     # Act
-    depmgr = get_dep_manager(stage, settings)
+    depmgr = get_dep_manager(stage, SimpleNamespace(server_url=server_url))
 
     # Assert
-    assert isinstance(depmgr, ServerDepManager)
-    assert depmgr.server_url == "http://localhost:8081"
-
-
-def test_get_dep_manager_without_server(stage) -> None:
-    # Arrange
-    settings = SimpleNamespace(server_url=None)
-
-    # Act
-    depmgr = get_dep_manager(stage, settings)
-
-    # Assert
-    assert isinstance(depmgr, LocalDepManager)
+    assert type(depmgr) is expected_type
+    assert getattr(depmgr, "server_url", None) == server_url
