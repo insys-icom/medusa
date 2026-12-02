@@ -154,9 +154,6 @@ def test_local_depmgr_free_invalid_devices(stage, suite, devices) -> None:
     # Arrange
     depmgr = LocalDepManager(stage)
 
-    if devices == {"dev1"}:
-        depmgr.in_use.add("dev2")
-
     # Act / Assert
     with pytest.raises(AssertionError):
         depmgr.free(suite, devices)
@@ -329,6 +326,18 @@ def test_server_depmgr_extract_session_id_missing(stage) -> None:
 
 
 def test_server_depmgr_extract_session_id_existing(stage) -> None:
+    # Arrange
+    depmgr = ServerDepManager(stage, "http://localhost:8081")
+    response = FakeResponse(200, {"session_id": "1234-5678-9014"})
+
+    # Act
+    result = depmgr._extract_session_id(response, "1234-5678-9014")
+
+    # Assert
+    assert result == ({"session_id": "1234-5678-9014"}, "1234-5678-9014")
+
+
+def test_server_depmgr_extract_session_id_mismatch(stage) -> None:
     # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
     response = FakeResponse(200, {"session_id": "different-session"})
@@ -588,7 +597,7 @@ def test_server_depmgr_send_lock_request_dependencies_unavailable(
 def test_server_depmgr_send_lock_request_session_not_found(
     stage, monkeypatch, caplog
 ) -> None:
-    # Act
+    # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
 
     monkeypatch.setattr(
@@ -607,7 +616,7 @@ def test_server_depmgr_send_lock_request_session_not_found(
 def test_server_depmgr_send_lock_request_connection_error(
     stage, monkeypatch, caplog
 ) -> None:
-    # Act
+    # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
 
     def raise_connection_error(*args, **kwargs):
@@ -785,7 +794,7 @@ def test_server_depmgr_send_keepalive_request_connection_error(
     )
 
 
-# Tests for _try_lock()
+# Tests for try_lock()
 def test_server_depmgr_try_lock_success(stage, suite, monkeypatch) -> None:
     # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
@@ -959,7 +968,7 @@ def test_server_depmgr_try_lock_request_invalid_confirmation_existing_session(
     existing_devices = {"dev1"}
     released_sessions = []
 
-    def raise_value_error(data, suite, existing_devicves):
+    def raise_value_error(data, suite, existing_devices):
         raise ValueError("Invalid confirmation")
 
     monkeypatch.setattr(
@@ -1007,7 +1016,7 @@ def test_server_depmgr_try_lock_request_invalid_confirmation_existing_session(
 
 
 def test_server_depmgr_try_lock_request_dynamic_success(
-    stage, suite, monkeypatch, caplog
+    stage, suite, monkeypatch
 ) -> None:
     # Arrange
     depmgr = ServerDepManager(stage, "http://localhost:8081")
