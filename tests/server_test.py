@@ -39,7 +39,9 @@ def test_create_session() -> None:
         pytest.param({"dev1", "dev2"}, {}, id="static_only"),
         pytest.param(set(), {"$DUT": {"dev1", "dev2"}}, id="dynamic_only"),
         pytest.param({"dev1"}, {"$DUT": {"dev2", "dev3"}}, id="mixed"),
-        pytest.param({"dev1"}, {"$DUT": {"dev1", "dev2"}}, id="static_excluded"),
+        pytest.param(
+            {"dev1"}, {"$DUT": {"dev1", "dev2"}}, id="static_excluded"
+        ),
     ],
 )
 def test_lock_dependencies(
@@ -138,9 +140,7 @@ def test_extend_existing_session(second_static, expected_devices) -> None:
     assert result["status"] == "locked"
     assert result["session"].devices == expected_devices
     assert len(manager.sessions) == 1
-    assert manager.active_locks == {
-        d: session for d in expected_devices
-    }
+    assert manager.active_locks == {d: session for d in expected_devices}
 
 
 def test_lock_unknown_session() -> None:
@@ -324,8 +324,6 @@ def test_parse_lock_request_valid(data) -> None:
     )
 
 
-
-
 @pytest.mark.parametrize(
     "data, expected_message",
     [
@@ -375,10 +373,14 @@ def test_parse_lock_request_invalid(data, expected_message) -> None:
 @pytest.mark.parametrize(
     ("request_", "message"),
     [
-        pytest.param(FakeRequest(error=ValueError("bad")),
-                     "Malformed JSON payload", id="malformed_json"),
-        pytest.param(FakeRequest(data=[]),
-                     "Invalid request body", id="not_a_dict"),
+        pytest.param(
+            FakeRequest(error=ValueError("bad")),
+            "Malformed JSON payload",
+            id="malformed_json",
+        ),
+        pytest.param(
+            FakeRequest(data=[]), "Invalid request body", id="not_a_dict"
+        ),
     ],
 )
 def test_parse_request_invalid_body(parser, request_, message) -> None:
@@ -413,8 +415,12 @@ def test_prepare_lock_dependencies() -> None:
 @pytest.mark.parametrize(
     ("static", "dynamic", "message"),
     [
-        pytest.param(["dev1", "dev1"], {}, "Duplicate static dependencies",
-                     id="duplicate_static"),
+        pytest.param(
+            ["dev1", "dev1"],
+            {},
+            "Duplicate static dependencies",
+            id="duplicate_static",
+        ),
         pytest.param([], {}, "No dependencies supplied", id="empty"),
     ],
 )
@@ -452,7 +458,9 @@ def test_parse_alive_request_valid() -> None:
         ({"session_id": 1234}, "Missing or invalid session_id"),
     ],
 )
-def test_parse_alive_request_invalid_session_id(data, expected_message) -> None:
+def test_parse_alive_request_invalid_session_id(
+    data, expected_message
+) -> None:
     # Arrange
     server = LockServer()
     request = FakeRequest(data)
@@ -469,10 +477,16 @@ def test_parse_alive_request_invalid_session_id(data, expected_message) -> None:
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
-        pytest.param({"session_id": SESSION_ID}, (SESSION_ID, None),
-                     id="without_devices"),
-        pytest.param({"session_id": SESSION_ID, "devices": ["dev1", "dev2"]},
-                     (SESSION_ID, {"dev1", "dev2"}), id="with_devices"),
+        pytest.param(
+            {"session_id": SESSION_ID},
+            (SESSION_ID, None),
+            id="without_devices",
+        ),
+        pytest.param(
+            {"session_id": SESSION_ID, "devices": ["dev1", "dev2"]},
+            (SESSION_ID, {"dev1", "dev2"}),
+            id="with_devices",
+        ),
     ],
 )
 def test_parse_free_request_valid(data, expected) -> None:
@@ -486,10 +500,19 @@ def test_parse_free_request_valid(data, expected) -> None:
         pytest.param({}, "Missing or invalid session_id"),
         pytest.param({"session_id": ""}, "Missing or invalid session_id"),
         pytest.param({"session_id": 1234}, "Missing or invalid session_id"),
-        pytest.param({"session_id": "1234", "devices": "dev1"}, "Invalid devices"),
-        pytest.param({"session_id": "1234", "devices": ["dev1", ""]}, "Invalid devices"),
-        pytest.param({"session_id": "1234", "devices": ["dev1", 123]}, "Invalid devices"),
-        pytest.param({"session_id": "1234", "devices": ["dev1", "dev1"]}, "Duplicate devices"),
+        pytest.param(
+            {"session_id": "1234", "devices": "dev1"}, "Invalid devices"
+        ),
+        pytest.param(
+            {"session_id": "1234", "devices": ["dev1", ""]}, "Invalid devices"
+        ),
+        pytest.param(
+            {"session_id": "1234", "devices": ["dev1", 123]}, "Invalid devices"
+        ),
+        pytest.param(
+            {"session_id": "1234", "devices": ["dev1", "dev1"]},
+            "Duplicate devices",
+        ),
     ],
 )
 def test_parse_free_request_invalid(data, expected_message) -> None:
@@ -509,7 +532,11 @@ def test_parse_free_request_invalid(data, expected_message) -> None:
 @pytest.mark.parametrize(
     ("handler", "payload"),
     [
-        pytest.param("_handle_lock", {"session_id": "unknown", "deps_static": ["dev1"]}, id="lock"),
+        pytest.param(
+            "_handle_lock",
+            {"session_id": "unknown", "deps_static": ["dev1"]},
+            id="lock",
+        ),
         pytest.param("_handle_alive", {"session_id": "unknown"}, id="alive"),
         pytest.param("_handle_free", {"session_id": "unknown"}, id="free"),
     ],
@@ -600,9 +627,7 @@ def test_handle_free(extra, status_code, status) -> None:
     request = FakeRequest({"session_id": session.uuid, **extra})
 
     # Act
-    response = asyncio.run(
-        server._handle_free(request)
-    )
+    response = asyncio.run(server._handle_free(request))
 
     # Assert
     assert response.status == status_code
@@ -680,7 +705,10 @@ def test_start_server(monkeypatch, port) -> None:
     start_server("0.0.0.0", port)
 
     # Assert
-    assert captured == {"host": "0.0.0.0", "port": int(port),}
+    assert captured == {
+        "host": "0.0.0.0",
+        "port": int(port),
+    }
 
 
 @pytest.mark.parametrize("port", ["abc", "0", "65536"])
