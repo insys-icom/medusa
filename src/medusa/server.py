@@ -644,12 +644,12 @@ from .constants import DEFAULT_SERVER_URL
 def normalize_server_url(server: str) -> str:
     """Normalize a server address by adding the scheme and default port."""
 
-    if not server.startswith("http://"):
+    if "://" not in server:
         server = f"http://{server}"
 
     parsed = urlsplit(server)
 
-    if not parsed.hostname:
+    if parsed.scheme != "http" or not parsed.hostname:
         raise ValueError(f"Invalid server address: {server}")
 
     if parsed.port is None:
