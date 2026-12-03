@@ -111,6 +111,35 @@ def test_lock_busy_static_dependencies() -> None:
     assert manager.active_locks == {"dev1": first["session"].uuid}
 
 
+def test_lock_dynamic_skips_busy_device() -> None:
+    # Arrange
+    manager = DepLockManager()
+    manager._resolve_and_assign_dependencies(None, {"dev1"}, {})
+
+    # Act
+    result = manager._resolve_and_assign_dependencies(
+        None,
+        set(),
+        {"$DUT": {"dev1", "dev2"}},
+    )
+
+    # Assert
+    assert result["status"] == "locked"
+    assert result["assigned_dynamic"] == {"$DUT": "dev2"}
+
+
+def test_extend_session_with_busy_device() -> None:
+    manager = DepLockManager()
+    own = manager._resolve_and_assign_dependencies(None, {"dev1"}, {})["session"]
+    other = manager._resolve_and_assign_dependencies(None, {"dev2"}, {})["session"]
+
+    result = manager._resolve_and_assign_dependencies(own.uuid, {"dev2"}, {})
+
+    assert result["status"] == "unavailable"
+    assert own.devices == {"dev1"}
+    assert manager.active_locks == {"dev1": own.uuid, "dev2": other.uuid}
+
+
 @pytest.mark.parametrize(
     ("second_static", "expected_devices"),
     [
@@ -588,6 +617,42 @@ def test_handle_lock_unavailable() -> None:
     assert '"status": "unavailable"' in response.text
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"deps_dynamic": {"$DUT": []}}, id="empty_options"),
+        pytest.param(
+            {"deps_static": ["dev1"], "deps_dynamic": {"$DUT": ["dev1"]}},
+            id="options_only_static",
+        ),
+    ],
+)
+def test_handle_lock_unresolvable_dynamic(payload) -> None:
+    # Act
+    response = asyncio.run(LockServer()._handle_lock(FakeRequest(payload)))
+
+    # Assert
+    assert response.status == 409
+    assert '"status": "unavailable"' in response.text
+
+
+def test_handle_lock_extends_session() -> None:
+    # Arrange
+    server = LockServer()
+    session = server.pool._resolve_and_assign_dependencies(
+        None, {"dev1"}, {}
+    )["session"]
+    request = FakeRequest({"session_id": session.uuid, "deps_static": ["dev2"]})
+
+    # Act
+    response = asyncio.run(server._handle_lock(request))
+
+    # Assert
+    assert response.status == 200
+    assert f'"session_id": "{session.uuid}"' in response.text
+    assert '"devices": ["dev1", "dev2"]' in response.text
+
+
 def test_handle_alive_success() -> None:
     # Arrange
     server = LockServer()
@@ -725,6 +790,8 @@ def test_start_server_invalid_port(port: str) -> None:
         ("localhost:8082", "http://localhost:8082"),
         ("http://localhost:8082", "http://localhost:8082"),
         ("http://localhost:8081/", "http://localhost:8081"),
+        ("[::1]", "http://[::1]:8081"),
+        ("[::1]:8082", "http://[::1]:8082"),
     ],
 )
 def test_normalize_server_url(server: str, expected: str) -> None:
@@ -733,3 +800,9 @@ def test_normalize_server_url(server: str, expected: str) -> None:
 
     # Assert
     assert server_url == expected
+
+
+@pytest.mark.parametrize("server", ["", "http://", "https://localhost:8081"])
+def test_normalize_server_url_invalid(server: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_server_url(server)
