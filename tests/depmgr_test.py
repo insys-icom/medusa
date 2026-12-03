@@ -481,7 +481,7 @@ def test_server_depmgr_validate_lock_confirmation_valid(
         ),
     ],
 )
-def test_server_depmgr_validate_lock_confirmation_invalid_status(
+def test_server_depmgr_validate_lock_confirmation_invalid(
     server_depmgr, suite, deps_static, data, match
 ) -> None:
     # Arrange
@@ -502,7 +502,7 @@ def test_server_depmgr_validate_lock_confirmation_invalid_status(
         pytest.param({"dev1"}, True, None, id="close"),
     ],
 )
-def test_server_depmgr_update_local_session_partial(
+def test_server_depmgr_update_local_session(
     server_depmgr, suite, session_devices, close_session, expected
 ) -> None:
     # Arrange
@@ -853,7 +853,7 @@ def test_server_depmgr_keepalive(
         pytest.param(None, LocalDepManager, id="without_server"),
     ],
 )
-def test_get_dep_manager_with_server(stage, server_url, expected_type) -> None:
+def test_get_dep_manager(stage, server_url, expected_type) -> None:
     # Act
     depmgr = get_dep_manager(stage, SimpleNamespace(server_url=server_url))
 
