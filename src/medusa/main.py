@@ -17,6 +17,13 @@ if TYPE_CHECKING:
     from .settings import Settings
 
 
+# TODO(SHO): Unter Subcommands bei "server" noch anfügen: "See `help server` for more information."
+# TODO(SHO): Kurze Option hinzufügen für --server, z.B. -S
+# TODO(SHO): Bei `medusa server` kannst du dir --host und --port als eigene
+# Optionen sparen, lieber einfach [[HOST] PORT] ohne Bindestriche damit es
+# ähnlicher zur `--server` Option ist.
+# TODO(SHO): Bei lock/free sollte die --server option vor den DEVICES/UUID
+# arguments kommen
 HELP = f"""Medusa: Run Robot Framework suites with depdendency-aware parallelization
 
 Usage:
@@ -65,7 +72,7 @@ Options:
                             [default: 127.0.0.1]
   --port PORT               Port the Medusa lock server listens on.
                             [default: 8081]
-  --server SERVER           Address of the Medusa lock server (HOST[:PORT]).
+  -S --server SERVER           Address of the Medusa lock server (HOST[:PORT]).
 
 Medusa is open source software licensed under the Apache License, Version 2.0.
 Source code and license text can be viewed at:
@@ -124,6 +131,16 @@ HELP_FILTER = """Filters:
                         # for those that also contain 'two'.
 """
 
+# TODO(SHO): Lieber NAME=OPTION1,OPTION2 als DEVICE1,DEVICE2 - müssen nicht
+# devices sein
+# TODO(SHO): die info zum format von dynamischen dependencies lieber direkt
+# bei medusa lock zum hilfetext hinzufügen
+# TODO(SHO): Ich würde das noch etwas kürzen, lieber nicht nochmal die Optionen
+# komplett beschreiben (ist ja schon im anderen Hilfetext beschrieben) damit
+# die Beispiele mehr im Vordergrund stehen
+# TODO(SHO): Die Umgebungsvariable würde ich schon im Haupt-Hilfetext erwähnen
+# bei der --server Option (Oder in einer separaten section
+# "Environment Variables")
 HELP_SERVER = """Server:
   Manage dependencies across multiple Medusa instances using the lock server.
 

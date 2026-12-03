@@ -288,6 +288,13 @@ class ServerDepManager(DepManager):
             LOGGER.error(f"[SERVER-DEPMGR] Lock request failed: {exc}")
             return None
 
+        # TODO(SHO): Wenn eine dependency nicht gelockt werden kann, dann werden
+        # hier für jeden Fehlversuch jede Sekunde zwei Logmeldungen erzeugt - ich
+        # würde das hier nur mit loglevel DEBUG loggen und in add_file_logger von
+        # DEBUG auf INFO wechseln damit das nicht die logdatei vollschreibt.
+        # Es ist normales verhalten, dass eine dependency zeitweise nicht verfügbar
+        # ist, daher würde das hier nur eine info flut sein :)
+
         # Server immediately rejects request if the required dependencies are unavailable
         if response.status_code == 409:
             LOGGER.warning(
@@ -295,6 +302,10 @@ class ServerDepManager(DepManager):
             )
             return None
 
+        # TODO(SHO): In diesem Fall und dem darunter sollte nicht nur None zurückgegeben
+        # werden sondern wirklich abgebrochen werden, weil es nicht mehr gut gehen kann.
+        # Es sollte nicht mehr versucht werden, neue suites zu starten (wie wenn man ein
+        # mal ctrl+c drückt). Hier ist ERROR als log level angemessen.
         if response.status_code == 404 and session_id is not None:
             LOGGER.warning(
                 f"[SERVER-DEPMGR] Session '{session_id}' no longer exists on the server."

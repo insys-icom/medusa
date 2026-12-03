@@ -8,6 +8,12 @@ from aiohttp import web
 from .dependency_resolver import resolve_dynamic_dependencies
 from .utils import LOGGER
 
+# TODO(SHO): mypy meckert hier noch einiges an, einmal `make check` ausführen
+# TODO(SHO): generell bei log meldungen würd ich nicht [CLI] oder [SERVER]
+# vorne dran schreiben, das sollte eigentlich dadurch klar sein, welcher
+# command ausgeführt wurde. So finde ich es ein wenig visuell verwirrend weil
+# log level auch schon in [] steht
+
 
 @dataclass(eq=False)
 class Session:
@@ -174,6 +180,11 @@ class DepLockManager:
         busy_static = static_deps & busy_deps
 
         if busy_static:
+            # TODO(SHO): Ich würde das log level daran orientieren, ob es
+            # *für den server* normales verhalten ist - wenn für den server
+            # nichts schief gelaufen ist, dann ist "info" die richtige wahl.
+            # auf client seite passt hier dann "error", weil der nicht weiter
+            # machen kann.
             LOGGER.error(
                 f"[SERVER] Static dependencies are busy: {sorted(busy_static)}"
             )
