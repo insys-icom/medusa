@@ -5,9 +5,9 @@ import requests
 
 from medusa.depmgr import LocalDepManager, ServerDepManager, get_dep_manager
 
-
 URL = "http://localhost:8081"
 SESSION_ID = "1234-5678-9014"
+
 
 # Mocks
 class FakeSuite:
@@ -86,10 +86,13 @@ def patch_lock_flow(server_depmgr, monkeypatch):
     Returns the list of session IDs passed to _release_invalid_session()."""
 
     def install(
-        response=FakeResponse(200),
+        response=None,
         extracted=({"session_id": SESSION_ID}, SESSION_ID),
         confirmation=({}, {"dev1"}),
     ):
+        if response is None:
+            response = FakeResponse(200)
+
         def validate(data, suite, existing_devices):
             if isinstance(confirmation, Exception):
                 raise confirmation
@@ -123,7 +126,9 @@ def test_local_depmgr_init(local_depmgr) -> None:
 
 
 # Tests for LocalDepManager.try_lock()
-def test_local_depmgr_try_lock_success(local_depmgr, suite, monkeypatch) -> None:
+def test_local_depmgr_try_lock_success(
+    local_depmgr, suite, monkeypatch
+) -> None:
     # Arrange
     monkeypatch.setattr(
         "medusa.depmgr.resolve_dynamic_dependencies",
@@ -188,7 +193,9 @@ def test_local_depmgr_try_lock_dynamic_failed(
         pytest.param({"dev1"}, {"dev1"}, {"dev2"}, id="partial"),
     ],
 )
-def test_local_depmgr_free(local_depmgr, suite, devices, expected_available, expected_in_use) -> None:
+def test_local_depmgr_free(
+    local_depmgr, suite, devices, expected_available, expected_in_use
+) -> None:
     # Arrange
     suite.deps_static = {"dev1", "dev2"}
     suite.deps = {"dev1", "dev2"}
@@ -210,7 +217,9 @@ def test_local_depmgr_free(local_depmgr, suite, devices, expected_available, exp
         pytest.param({"dev1"}, id="not_in_use"),
     ],
 )
-def test_local_depmgr_free_invalid_devices(local_depmgr, suite, devices) -> None:
+def test_local_depmgr_free_invalid_devices(
+    local_depmgr, suite, devices
+) -> None:
     # Act / Assert
     with pytest.raises(AssertionError):
         local_depmgr.free(suite, devices)
@@ -257,7 +266,9 @@ def test_server_depmgr_get_session_data_existing(server_depmgr, suite) -> None:
         ),
     ],
 )
-def test_server_depmgr_build_lock_payload(server_depmgr, suite, session_id, expected_extra) -> None:
+def test_server_depmgr_build_lock_payload(
+    server_depmgr, suite, session_id, expected_extra
+) -> None:
     # Act
     payload = server_depmgr._build_lock_payload(suite, session_id)
 
@@ -287,9 +298,13 @@ def test_server_depmgr_build_lock_payload(server_depmgr, suite, session_id, expe
         ),
     ],
 )
-def test_server_depmgr_build_free_payload(server_depmgr, devices, close_session, expected) -> None:
+def test_server_depmgr_build_free_payload(
+    server_depmgr, devices, close_session, expected
+) -> None:
     # Act
-    payload = server_depmgr._build_free_payload(SESSION_ID, devices, close_session)
+    payload = server_depmgr._build_free_payload(
+        SESSION_ID, devices, close_session
+    )
 
     # Assert
     assert payload == expected
@@ -304,7 +319,9 @@ def test_server_depmgr_build_free_payload(server_depmgr, devices, close_session,
         pytest.param({"dev3"}, None, id="not_owned"),
     ],
 )
-def test_server_depmgr_get_devices_to_free(server_depmgr, devices, expected) -> None:
+def test_server_depmgr_get_devices_to_free(
+    server_depmgr, devices, expected
+) -> None:
     # Act
     result = server_depmgr._get_devices_to_free(
         SESSION_ID, {"dev1", "dev2"}, devices
@@ -342,7 +359,9 @@ def test_server_depmgr_extract_session_id(server_depmgr, session_id) -> None:
         ),
     ],
 )
-def test_server_depmgr_extract_session_id_invalid(server_depmgr, data, session_id) -> None:
+def test_server_depmgr_extract_session_id_invalid(
+    server_depmgr, data, session_id
+) -> None:
     # Arrange
     response = FakeResponse(200, data)
 
@@ -408,7 +427,9 @@ def test_server_depmgr_validate_dynamic_assignments_invalid(
         pytest.param({"dev2"}, ["dev1", "dev2"], id="existing_session"),
     ],
 )
-def test_server_depmgr_validate_lock_confirmation_valid(server_depmgr, suite, existing_devices, devices) -> None:
+def test_server_depmgr_validate_lock_confirmation_valid(
+    server_depmgr, suite, existing_devices, devices
+) -> None:
     # Arrange
     data = {
         "status": "locked",
@@ -417,7 +438,9 @@ def test_server_depmgr_validate_lock_confirmation_valid(server_depmgr, suite, ex
     }
 
     # Act
-    assigned, devices = server_depmgr._validate_lock_confirmation(data, suite, existing_devices)
+    assigned, devices = server_depmgr._validate_lock_confirmation(
+        data, suite, existing_devices
+    )
 
     # Assert
     assert assigned == {}
@@ -478,7 +501,9 @@ def test_server_depmgr_validate_lock_confirmation_invalid_status(
         pytest.param({"dev1"}, True, None, id="close"),
     ],
 )
-def test_server_depmgr_update_local_session_partial(server_depmgr, suite, session_devices, close_session, expected) -> None:
+def test_server_depmgr_update_local_session_partial(
+    server_depmgr, suite, session_devices, close_session, expected
+) -> None:
     # Arrange
     server_depmgr.active_sessions[suite] = (SESSION_ID, session_devices)
 
@@ -492,7 +517,9 @@ def test_server_depmgr_update_local_session_partial(server_depmgr, suite, sessio
 
 
 # Tests for _send_lock_request()
-def test_server_depmgr_send_lock_request_success(server_depmgr, fake_post) -> None:
+def test_server_depmgr_send_lock_request_success(
+    server_depmgr, fake_post
+) -> None:
     # Arrange
     payload = {"deps_static": ["dev1"], "deps_dynamic": {}}
     calls = fake_post(FakeResponse(200))
@@ -550,7 +577,9 @@ def test_server_depmgr_send_lock_request_failure(
         pytest.param(404, id="session_not_found"),
     ],
 )
-def test_server_depmgr_send_free_request_success(server_depmgr, fake_post, status_code) -> None:
+def test_server_depmgr_send_free_request_success(
+    server_depmgr, fake_post, status_code
+) -> None:
     # Arrange
     payload = {"session_id": SESSION_ID}
     calls = fake_post(FakeResponse(status_code))
@@ -639,7 +668,9 @@ def test_server_depmgr_send_keepalive_request_failure(
 
 
 # Tests for try_lock()
-def test_server_depmgr_try_lock_success(server_depmgr, suite, patch_lock_flow) -> None:
+def test_server_depmgr_try_lock_success(
+    server_depmgr, suite, patch_lock_flow
+) -> None:
     # Arrange
     dep = dyn_dep({"dev1", "dev2"})
     suite.deps_dynamic = {"DUT": dep}
@@ -692,7 +723,13 @@ def test_server_depmgr_try_lock_request_failure(
     ],
 )
 def test_server_depmgr_try_lock_request_invalid_confirmation(
-    server_depmgr, suite, patch_lock_flow, monkeypatch, caplog, session, expected_released,
+    server_depmgr,
+    suite,
+    patch_lock_flow,
+    monkeypatch,
+    caplog,
+    session,
+    expected_released,
 ) -> None:
     # Arrange
     monkeypatch.setattr(
@@ -746,7 +783,15 @@ def test_server_depmgr_try_lock_request_invalid_confirmation(
         ),
     ],
 )
-def test_server_depmgr_free(server_depmgr, suite, monkeypatch, devices, response, expected_payload, expected_session) -> None:
+def test_server_depmgr_free(
+    server_depmgr,
+    suite,
+    monkeypatch,
+    devices,
+    response,
+    expected_payload,
+    expected_session,
+) -> None:
     # Arrange
     server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev1", "dev2"})
     sent_payloads = []
@@ -756,9 +801,8 @@ def test_server_depmgr_free(server_depmgr, suite, monkeypatch, devices, response
         return response
 
     monkeypatch.setattr(
-        server_depmgr,
-        "_send_free_request",
-        fake_send_free_request)
+        server_depmgr, "_send_free_request", fake_send_free_request
+    )
 
     # Act
     server_depmgr.free(suite, devices)
@@ -776,7 +820,9 @@ def test_server_depmgr_free(server_depmgr, suite, monkeypatch, devices, response
         pytest.param([SESSION_ID, "4109-8765-4321"], id="multiple_sessions"),
     ],
 )
-def test_server_depmgr_keepalive(server_depmgr, monkeypatch, session_ids) -> None:
+def test_server_depmgr_keepalive(
+    server_depmgr, monkeypatch, session_ids
+) -> None:
     # Arrange
     for session_id in session_ids:
         server_depmgr.active_sessions[FakeSuite()] = (session_id, {"dev1"})
