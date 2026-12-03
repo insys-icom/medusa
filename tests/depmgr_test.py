@@ -130,12 +130,6 @@ def test_local_depmgr_init(local_depmgr) -> None:
 def test_local_depmgr_try_lock_success(
     local_depmgr, suite, monkeypatch
 ) -> None:
-    # Arrange
-    monkeypatch.setattr(
-        "medusa.depmgr.resolve_dynamic_dependencies",
-        lambda options: {},
-    )
-
     # Act
     result = local_depmgr.try_lock(suite)
 
