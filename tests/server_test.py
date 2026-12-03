@@ -150,7 +150,9 @@ def test_extend_session_with_busy_device() -> None:
         pytest.param({"dev1"}, {"dev1"}, id="own_device"),
     ],
 )
-def test_extend_existing_session(second_static, expected_devices) -> None:
+def test_extend_existing_session(
+    second_static: set[str], expected_devices: set[str]
+) -> None:
     # Arrange
     manager = DepLockManager()
 
@@ -341,7 +343,7 @@ class FakeRequest:
         },
     ],
 )
-def test_parse_lock_request_valid(data) -> None:
+def test_parse_lock_request_valid(data: dict) -> None:
     # Arrange
     server = LockServer()
 
@@ -385,7 +387,9 @@ def test_parse_lock_request_valid(data) -> None:
         ),
     ],
 )
-def test_parse_lock_request_invalid(data, expected_message) -> None:
+def test_parse_lock_request_invalid(
+    data: dict | None, expected_message: str
+) -> None:
     # Arrange
     server = LockServer()
 
@@ -415,7 +419,9 @@ def test_parse_lock_request_invalid(data, expected_message) -> None:
         ),
     ],
 )
-def test_parse_request_invalid_body(parser, request_, message) -> None:
+def test_parse_request_invalid_body(
+    parser: str, request_: FakeRequest, message: str
+) -> None:
     # Act
     result = asyncio.run(getattr(LockServer(), parser)(request_))
 
@@ -456,7 +462,9 @@ def test_prepare_lock_dependencies() -> None:
         pytest.param([], {}, "No dependencies supplied", id="empty"),
     ],
 )
-def test_prepare_lock_dependencies_invalid(static, dynamic, message) -> None:
+def test_prepare_lock_dependencies_invalid(
+    static: list[str], dynamic: dict[str, set[str]], message: str
+) -> None:
     # Arrange
     server = LockServer()
 
@@ -484,14 +492,22 @@ def test_parse_alive_request_valid() -> None:
 @pytest.mark.parametrize(
     ("data", "expected_message"),
     [
-        ({}, "Missing or invalid session_id"),
-        ({"session_id": ""}, "Missing or invalid session_id"),
-        ({"session_id": None}, "Missing or invalid session_id"),
-        ({"session_id": 1234}, "Missing or invalid session_id"),
+        pytest.param({}, "Missing or invalid session_id", id="missing"),
+        pytest.param(
+            {"session_id": ""}, "Missing or invalid session_id", id="empty"
+        ),
+        pytest.param(
+            {"session_id": None}, "Missing or invalid session_id", id="none"
+        ),
+        pytest.param(
+            {"session_id": 1234},
+            "Missing or invalid session_id",
+            id="not_a_string",
+        ),
     ],
 )
 def test_parse_alive_request_invalid_session_id(
-    data, expected_message
+    data: dict, expected_message: str
 ) -> None:
     # Arrange
     server = LockServer()
@@ -521,7 +537,9 @@ def test_parse_alive_request_invalid_session_id(
         ),
     ],
 )
-def test_parse_free_request_valid(data, expected) -> None:
+def test_parse_free_request_valid(
+    data: dict, expected: tuple[str, set[str] | None]
+) -> None:
     result = asyncio.run(LockServer()._parse_free_request(FakeRequest(data)))
     assert result == expected
 
@@ -547,7 +565,7 @@ def test_parse_free_request_valid(data, expected) -> None:
         ),
     ],
 )
-def test_parse_free_request_invalid(data, expected_message) -> None:
+def test_parse_free_request_invalid(data: dict, expected_message: str) -> None:
     # Arrange
     server = LockServer()
     request = FakeRequest(data)
@@ -573,7 +591,7 @@ def test_parse_free_request_invalid(data, expected_message) -> None:
         pytest.param("_handle_free", {"session_id": "unknown"}, id="free"),
     ],
 )
-def test_handler_unknown_session(handler, payload) -> None:
+def test_handler_unknown_session(handler: str, payload: dict) -> None:
     # Arrange
     server = LockServer()
     request = FakeRequest(payload)
@@ -630,7 +648,7 @@ def test_handle_lock_unavailable() -> None:
         ),
     ],
 )
-def test_handle_lock_unresolvable_dynamic(payload) -> None:
+def test_handle_lock_unresolvable_dynamic(payload: dict) -> None:
     # Act
     response = asyncio.run(LockServer()._handle_lock(FakeRequest(payload)))
 
@@ -688,7 +706,7 @@ def test_handle_alive_success() -> None:
         pytest.param({"devices": ["dev3"]}, 409, "rejected", id="not_owned"),
     ],
 )
-def test_handle_free(extra, status_code, status) -> None:
+def test_handle_free(extra: dict, status_code: int, status: str) -> None:
     # Arrange
     server = LockServer()
     session = server.pool._resolve_and_assign_dependencies(
@@ -761,7 +779,7 @@ def test_server_startup_and_cleanup() -> None:
 
 
 @pytest.mark.parametrize("port", ["1", "8082", "65535"])
-def test_start_server(monkeypatch, port) -> None:
+def test_start_server(monkeypatch: pytest.MonkeyPatch, port: str) -> None:
     # Arrange
     captured = {}
 
@@ -790,13 +808,13 @@ def test_start_server_invalid_port(port: str) -> None:
 @pytest.mark.parametrize(
     "server, expected",
     [
-        ("localhost", "http://localhost:8081"),
-        ("127.0.0.1", "http://127.0.0.1:8081"),
-        ("localhost:8082", "http://localhost:8082"),
-        ("http://localhost:8082", "http://localhost:8082"),
-        ("http://localhost:8081/", "http://localhost:8081"),
-        ("[::1]", "http://[::1]:8081"),
-        ("[::1]:8082", "http://[::1]:8082"),
+        pytest.param("localhost", "http://localhost:8081"),
+        pytest.param("127.0.0.1", "http://127.0.0.1:8081"),
+        pytest.param("localhost:8082", "http://localhost:8082"),
+        pytest.param("http://localhost:8082", "http://localhost:8082"),
+        pytest.param("http://localhost:8081/", "http://localhost:8081"),
+        pytest.param("[::1]", "http://[::1]:8081"),
+        pytest.param("[::1]:8082", "http://[::1]:8082"),
     ],
 )
 def test_normalize_server_url(server: str, expected: str) -> None:
