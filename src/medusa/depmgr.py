@@ -210,8 +210,13 @@ class ServerDepManager(DepManager):
             close_session = True
 
         # Remove the session from local bookkeeping
-        self._update_local_session(suite, session_id, remaining_devices, devices_to_free, close_session)
-
+        self._update_local_session(
+            suite,
+            session_id,
+            remaining_devices,
+            devices_to_free,
+            close_session,
+        )
 
     def keepalive(self) -> None:
         """Send keepalive-requests for all active sessions."""
