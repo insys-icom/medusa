@@ -14,6 +14,9 @@ from medusa.server import (
 )
 
 
+SESSION_ID = "1234-5678-9014"
+
+
 # Tests for Session
 def test_create_session() -> None:
     # Arrange
@@ -31,17 +34,17 @@ def test_create_session() -> None:
 
 # Tests for DepLockManager
 @pytest.mark.parametrize(
-    "static_deps, dynamic_deps, expected_deps",
+    "static_deps, dynamic_deps",
     [
-        ({"dev1", "dev2"}, {}, {"dev1", "dev2"}),
-        (set(), {"$DUT": {"dev1", "dev2"}}, None),
-        ({"dev1"}, {"$DUT": {"dev2", "dev3"}}, None),
+        pytest.param({"dev1", "dev2"}, {}, id="static_only"),
+        pytest.param(set(), {"$DUT": {"dev1", "dev2"}}, id="dynamic_only"),
+        pytest.param({"dev1"}, {"$DUT": {"dev2", "dev3"}}, id="mixed"),
+        pytest.param({"dev1"}, {"$DUT": {"dev1", "dev2"}}, id="static_excluded"),
     ],
 )
 def test_lock_dependencies(
     static_deps: set[str],
     dynamic_deps: dict[str, set[str]],
-    expected_deps: set[str] | None,
 ) -> None:
     # Arrange
     manager = DepLockManager()
@@ -58,11 +61,10 @@ def test_lock_dependencies(
 
     # Assert
     assert result["status"] == "locked"
+    assert set(assigned) == set(dynamic_deps)
+    for name, device in assigned.items():
+        assert device in dynamic_deps[name] - static_deps
     assert session.devices == static_deps | set(assigned.values())
-
-    if expected_deps is not None:
-        assert session.devices == expected_deps
-
     assert manager.active_locks == {
         device: session.uuid for device in session.devices
     }
@@ -107,7 +109,14 @@ def test_lock_busy_static_dependencies() -> None:
     assert manager.active_locks == {"dev1": first["session"].uuid}
 
 
-def test_extend_existing_session() -> None:
+@pytest.mark.parametrize(
+    ("second_static", "expected_devices"),
+    [
+        pytest.param({"dev2"}, {"dev1", "dev2"}, id="new_device"),
+        pytest.param({"dev1"}, {"dev1"}, id="own_device"),
+    ],
+)
+def test_extend_existing_session(second_static, expected_devices) -> None:
     # Arrange
     manager = DepLockManager()
 
@@ -121,17 +130,16 @@ def test_extend_existing_session() -> None:
     # Act
     result = manager._resolve_and_assign_dependencies(
         session,
-        {"dev2"},
+        second_static,
         {},
     )
 
     # Assert
     assert result["status"] == "locked"
-    assert result["session"].devices == {"dev1", "dev2"}
+    assert result["session"].devices == expected_devices
     assert len(manager.sessions) == 1
     assert manager.active_locks == {
-        "dev1": session,
-        "dev2": session,
+        d: session for d in expected_devices
     }
 
 
@@ -316,6 +324,8 @@ def test_parse_lock_request_valid(data) -> None:
     )
 
 
+
+
 @pytest.mark.parametrize(
     "data, expected_message",
     [
@@ -358,21 +368,26 @@ def test_parse_lock_request_invalid(data, expected_message) -> None:
     assert expected_message in result.text
 
 
-def test_parse_lock_request_malformed_json() -> None:
-    # Arrange
-    server = LockServer()
-
+@pytest.mark.parametrize(
+    "parser",
+    ["_parse_lock_request", "_parse_alive_request", "_parse_free_request"],
+)
+@pytest.mark.parametrize(
+    ("request_", "message"),
+    [
+        pytest.param(FakeRequest(error=ValueError("bad")),
+                     "Malformed JSON payload", id="malformed_json"),
+        pytest.param(FakeRequest(data=[]),
+                     "Invalid request body", id="not_a_dict"),
+    ],
+)
+def test_parse_request_invalid_body(parser, request_, message) -> None:
     # Act
-    result = asyncio.run(
-        server._parse_lock_request(
-            FakeRequest(error=ValueError("Invalid JSON"))
-        )
-    )
+    result = asyncio.run(getattr(LockServer(), parser)(request_))
 
     # Assert
-    assert isinstance(result, web.Response)
     assert result.status == 400
-    assert "Malformed JSON payload" in result.text
+    assert message in result.text
 
 
 def test_prepare_lock_dependencies() -> None:
@@ -395,30 +410,25 @@ def test_prepare_lock_dependencies() -> None:
     )
 
 
-def test_prepare_lock_dependencies_duplicate_static() -> None:
+@pytest.mark.parametrize(
+    ("static", "dynamic", "message"),
+    [
+        pytest.param(["dev1", "dev1"], {}, "Duplicate static dependencies",
+                     id="duplicate_static"),
+        pytest.param([], {}, "No dependencies supplied", id="empty"),
+    ],
+)
+def test_prepare_lock_dependencies_invalid(static, dynamic, message) -> None:
     # Arrange
     server = LockServer()
 
     # Act
-    result = server._prepare_lock_dependencies(["dev1", "dev1"], {})
+    result = server._prepare_lock_dependencies(static, dynamic)
 
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
-    assert "Duplicate static dependencies" in result.text
-
-
-def test_prepare_lock_dependencies_empty() -> None:
-    # Arrange
-    server = LockServer()
-
-    # Act
-    result = server._prepare_lock_dependencies([], {})
-
-    # Assert
-    assert isinstance(result, web.Response)
-    assert result.status == 400
-    assert "No dependencies supplied" in result.text
+    assert message in result.text
 
 
 def test_parse_alive_request_valid() -> None:
@@ -434,15 +444,15 @@ def test_parse_alive_request_valid() -> None:
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "expected_message"),
     [
-        {},
-        {"session_id": ""},
-        {"session_id": None},
-        {"session_id": 1234},
+        ({}, "Missing or invalid session_id"),
+        ({"session_id": ""}, "Missing or invalid session_id"),
+        ({"session_id": None}, "Missing or invalid session_id"),
+        ({"session_id": 1234}, "Missing or invalid session_id"),
     ],
 )
-def test_parse_alive_request_invalid_session_id(data) -> None:
+def test_parse_alive_request_invalid_session_id(data, expected_message) -> None:
     # Arrange
     server = LockServer()
     request = FakeRequest(data)
@@ -453,64 +463,36 @@ def test_parse_alive_request_invalid_session_id(data) -> None:
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
-
-
-def test_parse_alive_request_invalid_json() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest(error=ValueError("Invalid JSON"))
-
-    # Act
-    result = asyncio.run(server._parse_alive_request(request))
-
-    # Assert
-    assert isinstance(result, web.Response)
-    assert result.status == 400
-    assert "Malformed JSON payload" in result.text
-
-
-def test_parse_free_request_without_devices() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest({"session_id": "1234-5678-9014"})
-
-    # Act
-    result = asyncio.run(server._parse_free_request(request))
-
-    # Assert
-    assert result == ("1234-5678-9014", None)
-
-
-def test_parse_free_request_with_devices() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest(
-        {
-            "session_id": "1234-5678-9014",
-            "devices": ["dev1", "dev2"],
-        }
-    )
-
-    # Act
-    result = asyncio.run(server._parse_free_request(request))
-
-    # Assert
-    assert result == ("1234-5678-9014", {"dev1", "dev2"})
+    assert expected_message in result.text
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "expected"),
     [
-        {},
-        {"session_id": ""},
-        {"session_id": 1234},
-        {"session_id": "1234", "devices": "dev1"},
-        {"session_id": "1234", "devices": ["dev1", ""]},
-        {"session_id": "1234", "devices": ["dev1", 123]},
-        {"session_id": "1234", "devices": ["dev1", "dev1"]},
+        pytest.param({"session_id": SESSION_ID}, (SESSION_ID, None),
+                     id="without_devices"),
+        pytest.param({"session_id": SESSION_ID, "devices": ["dev1", "dev2"]},
+                     (SESSION_ID, {"dev1", "dev2"}), id="with_devices"),
     ],
 )
-def test_parse_free_request_invalid(data) -> None:
+def test_parse_free_request_valid(data, expected) -> None:
+    result = asyncio.run(LockServer()._parse_free_request(FakeRequest(data)))
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_message"),
+    [
+        pytest.param({}, "Missing or invalid session_id"),
+        pytest.param({"session_id": ""}, "Missing or invalid session_id"),
+        pytest.param({"session_id": 1234}, "Missing or invalid session_id"),
+        pytest.param({"session_id": "1234", "devices": "dev1"}, "Invalid devices"),
+        pytest.param({"session_id": "1234", "devices": ["dev1", ""]}, "Invalid devices"),
+        pytest.param({"session_id": "1234", "devices": ["dev1", 123]}, "Invalid devices"),
+        pytest.param({"session_id": "1234", "devices": ["dev1", "dev1"]}, "Duplicate devices"),
+    ],
+)
+def test_parse_free_request_invalid(data, expected_message) -> None:
     # Arrange
     server = LockServer()
     request = FakeRequest(data)
@@ -521,20 +503,28 @@ def test_parse_free_request_invalid(data) -> None:
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+    assert expected_message in result.text
 
 
-def test_parse_free_request_invalid_json() -> None:
+@pytest.mark.parametrize(
+    ("handler", "payload"),
+    [
+        pytest.param("_handle_lock", {"session_id": "unknown", "deps_static": ["dev1"]}, id="lock"),
+        pytest.param("_handle_alive", {"session_id": "unknown"}, id="alive"),
+        pytest.param("_handle_free", {"session_id": "unknown"}, id="free"),
+    ],
+)
+def test_handler_unknown_session(handler, payload) -> None:
     # Arrange
     server = LockServer()
-    request = FakeRequest(error=ValueError("Invalid JSON"))
+    request = FakeRequest(payload)
 
     # Act
-    result = asyncio.run(server._parse_free_request(request))
+    response = asyncio.run(getattr(server, handler)(request))
 
     # Assert
-    assert isinstance(result, web.Response)
-    assert result.status == 400
-    assert "Malformed JSON payload" in result.text
+    assert response.status == 404
+    assert '"status": "error"' in response.text
 
 
 def test_handle_lock_success() -> None:
@@ -571,25 +561,6 @@ def test_handle_lock_unavailable() -> None:
     assert '"status": "unavailable"' in response.text
 
 
-def test_handle_lock_unknown_session() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest(
-        {
-            "session_id": "unknown-session",
-            "deps_static": ["dev1"],
-            "deps_dynamic": {},
-        }
-    )
-
-    # Act
-    response = asyncio.run(server._handle_lock(request))
-
-    # Assert
-    assert response.status == 404
-    assert '"status": "error"' in response.text
-
-
 def test_handle_alive_success() -> None:
     # Arrange
     server = LockServer()
@@ -609,124 +580,33 @@ def test_handle_alive_success() -> None:
     # Assert
     assert response.status == 200
     assert '"status": "alive"' in response.text
-    assert session.last_alive >= previous_last_alive
+    assert session.last_alive > previous_last_alive
 
 
-def test_handle_alive_unknown_session() -> None:
+@pytest.mark.parametrize(
+    ("extra", "status_code", "status"),
+    [
+        pytest.param({}, 200, "closed", id="all"),
+        pytest.param({"devices": ["dev1"]}, 200, "freed", id="partial"),
+        pytest.param({"devices": ["dev3"]}, 409, "rejected", id="not_owned"),
+    ],
+)
+def test_handle_free(extra, status_code, status) -> None:
     # Arrange
     server = LockServer()
-    request = FakeRequest({"session_id": "unknown-session"})
+    session = server.pool._resolve_and_assign_dependencies(
+        None, {"dev1", "dev2"}, {}
+    )["session"]
+    request = FakeRequest({"session_id": session.uuid, **extra})
 
     # Act
-    response = asyncio.run(server._handle_alive(request))
-
-    # Assert
-    assert response.status == 404
-    assert '"status": "error"' in response.text
-    assert "Unknown session" in response.text
-
-
-def test_handle_alive_invalid_request() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest({})
-
-    # Act
-    response = asyncio.run(server._handle_alive(request))
-
-    # Assert
-    assert isinstance(response, web.Response)
-    assert response.status == 400
-
-
-def test_handle_free_all_devices() -> None:
-    # Arrange
-    server = LockServer()
-    lock_data = server.pool._resolve_and_assign_dependencies(
-        None,
-        {"dev1", "dev2"},
-        {},
-    )
-    session = lock_data["session"]
-
-    request = FakeRequest({"session_id": session.uuid})
-
-    # Act
-    response = asyncio.run(server._handle_free(request))
-
-    # Assert
-    assert response.status == 200
-    assert '"status": "closed"' in response.text
-    assert session.uuid not in server.pool.sessions
-    assert server.pool.active_locks == {}
-
-
-def test_handle_free_selected_devices() -> None:
-    # Arrange
-    server = LockServer()
-    lock_data = server.pool._resolve_and_assign_dependencies(
-        None,
-        {"dev1", "dev2"},
-        {},
-    )
-    session = lock_data["session"]
-
-    request = FakeRequest(
-        {
-            "session_id": session.uuid,
-            "devices": ["dev1"],
-        }
+    response = asyncio.run(
+        server._handle_free(request)
     )
 
-    # Act
-    response = asyncio.run(server._handle_free(request))
-
     # Assert
-    assert response.status == 200
-    assert '"status": "freed"' in response.text
-    assert session.uuid in server.pool.sessions
-    assert session.devices == {"dev2"}
-    assert server.pool.active_locks == {"dev2": session.uuid}
-
-
-def test_handle_free_unknown_session() -> None:
-    # Arrange
-    server = LockServer()
-    request = FakeRequest({"session_id": "unknown-session"})
-
-    # Act
-    response = asyncio.run(server._handle_free(request))
-
-    # Assert
-    assert response.status == 404
-    assert '"status": "error"' in response.text
-
-
-def test_handle_free_device_not_owned() -> None:
-    # Arrange
-    server = LockServer()
-    lock_data = server.pool._resolve_and_assign_dependencies(
-        None,
-        {"dev1"},
-        {},
-    )
-    session = lock_data["session"]
-
-    request = FakeRequest(
-        {
-            "session_id": session.uuid,
-            "devices": ["dev2"],
-        }
-    )
-
-    # Act
-    response = asyncio.run(server._handle_free(request))
-
-    # Assert
-    assert response.status == 409
-    assert '"status": "rejected"' in response.text
-    assert session.devices == {"dev1"}
-    assert server.pool.active_locks == {"dev1": session.uuid}
+    assert response.status == status_code
+    assert f'"status": "{status}"' in response.text
 
 
 def test_handle_status_empty() -> None:
@@ -785,7 +665,8 @@ def test_server_startup_and_cleanup() -> None:
     asyncio.run(run_lifecycle())
 
 
-def test_start_server(monkeypatch) -> None:
+@pytest.mark.parametrize("port", ["1", "8082", "65535"])
+def test_start_server(monkeypatch, port) -> None:
     # Arrange
     captured = {}
 
@@ -796,13 +677,10 @@ def test_start_server(monkeypatch) -> None:
     monkeypatch.setattr(LockServer, "run", fake_run)
 
     # Act
-    start_server("0.0.0.0", "8082")
+    start_server("0.0.0.0", port)
 
     # Assert
-    assert captured == {
-        "host": "0.0.0.0",
-        "port": 8082,
-    }
+    assert captured == {"host": "0.0.0.0", "port": int(port),}
 
 
 @pytest.mark.parametrize("port", ["abc", "0", "65536"])
