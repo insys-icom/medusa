@@ -16,18 +16,30 @@ class FakeSuite:
         self.full_name = "suite"
         self.deps_static = {"dev1"}
         self.deps_dynamic = {}
-        self.deps = {"dev1"}
+
+    @property
+    def deps(self) -> set[str]:
+        return set(self.deps_static) | {
+            dyn.value for dyn in self.deps_dynamic.values()
+        }
 
 
 class FakeResponse:
     def __init__(
-        self, status_code: int, data: dict | None = None, text: str = ""
+        self,
+        status_code: int,
+        data: dict | None = None,
+        text: str = "",
+        json_error: Exception | None = None,
     ) -> None:
         self.status_code = status_code
         self._data = data if data is not None else {}
         self.text = text
+        self._json_error = json_error
 
     def json(self) -> dict:
+        if self._json_error:
+            raise self._json_error
         return self._data
 
 
@@ -127,9 +139,7 @@ def test_local_depmgr_init(local_depmgr) -> None:
 
 
 # Tests for LocalDepManager.try_lock()
-def test_local_depmgr_try_lock_success(
-    local_depmgr, suite, monkeypatch
-) -> None:
+def test_local_depmgr_try_lock_success(local_depmgr, suite) -> None:
     # Act
     result = local_depmgr.try_lock(suite)
 
@@ -151,6 +161,51 @@ def test_local_depmgr_try_lock_static_unavailable(local_depmgr, suite) -> None:
     assert result is False
     assert local_depmgr.available == {"dev2"}
     assert local_depmgr.in_use == {"dev1"}
+
+
+@pytest.mark.parametrize(
+    ("deps_static", "dep", "busy", "expected_value"),
+    [
+        pytest.param(
+            {"dev1"},
+            dyn_dep({"dev1", "dev2"}),
+            set(),
+            "dev2",
+            id="static_excluded_from_options",
+        ),
+        pytest.param(
+            set(),
+            dyn_dep({"dev1", "dev2"}, value="dev2"),
+            set(),
+            "dev2",
+            id="preset_value",
+        ),
+        pytest.param(
+            set(),
+            dyn_dep({"dev1", "dev2"}),
+            {"dev1"},
+            "dev2",
+            id="busy_option_skipped",
+        ),
+    ],
+)
+def test_local_depmgr_try_lock_dynamic_success(
+    local_depmgr, suite, deps_static, dep, busy, expected_value
+) -> None:
+    # Arrange
+    suite.deps_static = deps_static
+    suite.deps_dynamic = {"$DUT": dep}
+    local_depmgr.available -= busy
+    local_depmgr.in_use |= busy
+
+    # Act
+    result = local_depmgr.try_lock(suite)
+
+    # Assert
+    assert result is True
+    assert dep.value == expected_value
+    assert local_depmgr.in_use == deps_static | busy | {expected_value}
+    assert local_depmgr.available == local_depmgr.all - local_depmgr.in_use
 
 
 def test_local_depmgr_try_lock_dynamic_failed(
@@ -193,7 +248,6 @@ def test_local_depmgr_free(
 ) -> None:
     # Arrange
     suite.deps_static = {"dev1", "dev2"}
-    suite.deps = {"dev1", "dev2"}
     local_depmgr.available.clear()
     local_depmgr.in_use.update({"dev1", "dev2"})
 
@@ -346,25 +400,55 @@ def test_server_depmgr_extract_session_id(server_depmgr, session_id) -> None:
 
 
 @pytest.mark.parametrize(
-    ("data", "session_id"),
+    ("response", "session_id", "log"),
     [
-        pytest.param({}, None, id="missing"),
         pytest.param(
-            {"session_id": "different-session"}, SESSION_ID, id="mismatch"
+            FakeResponse(200, {}),
+            None,
+            "Missing or invalid session_id",
+            id="missing",
+        ),
+        pytest.param(
+            FakeResponse(200, {"session_id": ""}),
+            None,
+            "Missing or invalid session_id",
+            id="empty",
+        ),
+        pytest.param(
+            FakeResponse(200, {"session_id": 123}),
+            None,
+            "Missing or invalid session_id",
+            id="not_a_string",
+        ),
+        pytest.param(
+            FakeResponse(200, {"session_id": "different-session"}),
+            SESSION_ID,
+            "Server returned a different session_id",
+            id="mismatch",
+        ),
+        pytest.param(
+            FakeResponse(200, []),
+            None,
+            "must be a JSON object",
+            id="not_a_dict",
+        ),
+        pytest.param(
+            FakeResponse(200, json_error=ValueError("Invalid JSON")),
+            None,
+            "Invalid JSON",
+            id="invalid_json",
         ),
     ],
 )
 def test_server_depmgr_extract_session_id_invalid(
-    server_depmgr, data, session_id
+    server_depmgr, caplog, response, session_id, log
 ) -> None:
-    # Arrange
-    response = FakeResponse(200, data)
-
     # Act
     result = server_depmgr._extract_session_id(response, session_id)
 
     # Assert
     assert result is None
+    assert log in caplog.text
 
 
 # Tests for _validate_dynamic_assignments()
@@ -400,6 +484,18 @@ def test_server_depmgr_validate_dynamic_assignments_valid(
             {"$DUT": "dev2"},
             "but it was expected to be",
             id="value_mismatch",
+        ),
+        pytest.param(
+            dyn_dep({"dev1"}),
+            {"$DUT": "dev1", "$HOST": "dev2"},
+            "Dynamic dependency assignments do not match",
+            id="unexpected_extra",
+        ),
+        pytest.param(
+            dyn_dep({"dev1"}),
+            {"$DUT": 1},
+            "Invalid assignment",
+            id="not_a_string",
         ),
     ],
 )
@@ -472,6 +568,18 @@ def test_server_depmgr_validate_lock_confirmation_valid(
             },
             "Server assigned a device outside this stage",
             id="outside_stage",
+        ),
+        pytest.param(
+            {"dev1"},
+            {"status": "locked", "deps_assigned": {}, "devices": "dev1"},
+            "Invalid lock confirmation fields",
+            id="devices_not_a_list",
+        ),
+        pytest.param(
+            {"dev1"},
+            {"status": "locked", "deps_assigned": {}, "devices": ["dev1", 1]},
+            "Invalid lock confirmation fields",
+            id="device_not_a_string",
         ),
     ],
 )
@@ -547,6 +655,18 @@ def test_server_depmgr_send_lock_request_success(
             None,
             "Lock request failed: Server unavailable",
             id="connection_error",
+        ),
+        pytest.param(
+            FakeResponse(404, text="Not Found"),
+            None,
+            "Lock request failed: 404 Not Found",
+            id="not_found_without_session",
+        ),
+        pytest.param(
+            FakeResponse(500, text="Internal Server Error"),
+            None,
+            "Lock request failed: 500 Internal Server Error",
+            id="http_error",
         ),
     ],
 )
@@ -744,37 +864,94 @@ def test_server_depmgr_try_lock_request_invalid_confirmation(
     assert "Invalid lock confirmation" in caplog.text
 
 
+def test_server_depmgr_try_lock_extends_session(
+    server_depmgr, suite, patch_lock_flow, monkeypatch
+) -> None:
+    # Arrange
+    server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev2"})
+    patch_lock_flow(confirmation=({}, {"dev1", "dev2"}))
+    sent = []
+    monkeypatch.setattr(
+        server_depmgr,
+        "_send_lock_request",
+        lambda payload, session_id: (
+            sent.append((payload, session_id)) or FakeResponse(200)
+        ),
+    )
+
+    # Act
+    result = server_depmgr.try_lock(suite)
+
+    # Assert
+    assert result is True
+    assert sent == [
+        (
+            {
+                "deps_static": ["dev1"],
+                "deps_dynamic": {},
+                "session_id": SESSION_ID,
+            },
+            SESSION_ID,
+        )
+    ]
+    assert server_depmgr.active_sessions[suite] == (
+        SESSION_ID,
+        {"dev1", "dev2"},
+    )
+
+
 # Tests for free()
 @pytest.mark.parametrize(
-    ("devices", "response", "expected_payload", "expected_session"),
+    ("devices", "response", "expected_payloads", "expected_session"),
     [
         pytest.param(
             None,
             FakeResponse(200),
-            {"session_id": SESSION_ID},
+            [{"session_id": SESSION_ID}],
             None,
             id="all",
         ),
         pytest.param(
             {"dev1"},
             FakeResponse(200),
-            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            [{"session_id": SESSION_ID, "devices": ["dev1"]}],
             (SESSION_ID, {"dev2"}),
             id="partial",
         ),
         pytest.param(
             {"dev1"},
             FakeResponse(404),
-            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            [{"session_id": SESSION_ID, "devices": ["dev1"]}],
             None,
             id="session_not_found",
         ),
         pytest.param(
             {"dev1"},
             None,
-            {"session_id": SESSION_ID, "devices": ["dev1"]},
+            [{"session_id": SESSION_ID, "devices": ["dev1"]}],
             (SESSION_ID, {"dev1", "dev2"}),
             id="request_failed",
+        ),
+        pytest.param(
+            {"dev1", "dev2"},
+            FakeResponse(200),
+            [{"session_id": SESSION_ID}],
+            None,
+            id="all_remaining_closes_session",
+        ),
+        pytest.param(
+            {"dev3"},
+            FakeResponse(200),
+            [],
+            (SESSION_ID, {"dev1", "dev2"}),
+            id="not_owned_no_request",
+        ),
+        pytest.param(
+            set(),
+            FakeResponse(200),
+            [],
+            (SESSION_ID, {"dev1", "dev2"}),
+            id="empty_no_request",
         ),
     ],
 )
@@ -784,7 +961,7 @@ def test_server_depmgr_free(
     monkeypatch,
     devices,
     response,
-    expected_payload,
+    expected_payloads,
     expected_session,
 ) -> None:
     # Arrange
@@ -803,8 +980,29 @@ def test_server_depmgr_free(
     server_depmgr.free(suite, devices)
 
     # Assert
-    assert sent_payloads == [expected_payload]
+    assert sent_payloads == expected_payloads
     assert server_depmgr.active_sessions.get(suite) == expected_session
+
+
+def test_server_depmgr_free_without_session(
+    server_depmgr,
+    suite,
+    monkeypatch,
+    caplog,
+) -> None:
+    # Arrange
+    monkeypatch.setattr(
+        server_depmgr,
+        "_send_free_request",
+        lambda payload: pytest.fail("No request expected"),
+    )
+
+    # Act
+    server_depmgr.free(suite)
+
+    # Assert
+    assert server_depmgr.active_sessions == {}
+    assert "No active sessions found" in caplog.text
 
 
 # Tests for keepalive()
