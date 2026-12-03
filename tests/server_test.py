@@ -13,7 +13,6 @@ from medusa.server import (
     start_server,
 )
 
-
 SESSION_ID = "1234-5678-9014"
 
 
@@ -130,8 +129,12 @@ def test_lock_dynamic_skips_busy_device() -> None:
 
 def test_extend_session_with_busy_device() -> None:
     manager = DepLockManager()
-    own = manager._resolve_and_assign_dependencies(None, {"dev1"}, {})["session"]
-    other = manager._resolve_and_assign_dependencies(None, {"dev2"}, {})["session"]
+    own = manager._resolve_and_assign_dependencies(None, {"dev1"}, {})[
+        "session"
+    ]
+    other = manager._resolve_and_assign_dependencies(None, {"dev2"}, {})[
+        "session"
+    ]
 
     result = manager._resolve_and_assign_dependencies(own.uuid, {"dev2"}, {})
 
@@ -639,10 +642,12 @@ def test_handle_lock_unresolvable_dynamic(payload) -> None:
 def test_handle_lock_extends_session() -> None:
     # Arrange
     server = LockServer()
-    session = server.pool._resolve_and_assign_dependencies(
-        None, {"dev1"}, {}
-    )["session"]
-    request = FakeRequest({"session_id": session.uuid, "deps_static": ["dev2"]})
+    session = server.pool._resolve_and_assign_dependencies(None, {"dev1"}, {})[
+        "session"
+    ]
+    request = FakeRequest(
+        {"session_id": session.uuid, "deps_static": ["dev2"]}
+    )
 
     # Act
     response = asyncio.run(server._handle_lock(request))
