@@ -7,6 +7,7 @@ from medusa.depmgr import LocalDepManager, ServerDepManager, get_dep_manager
 
 URL = "http://localhost:8081"
 SESSION_ID = "1234-5678-9014"
+DEFAULT_RESPONSE = object()
 
 
 # Mocks
@@ -86,11 +87,11 @@ def patch_lock_flow(server_depmgr, monkeypatch):
     Returns the list of session IDs passed to _release_invalid_session()."""
 
     def install(
-        response=None,
+        response=DEFAULT_RESPONSE,
         extracted=({"session_id": SESSION_ID}, SESSION_ID),
         confirmation=({}, {"dev1"}),
     ):
-        if response is None:
+        if response is DEFAULT_RESPONSE:
             response = FakeResponse(200)
 
         def validate(data, suite, existing_devices):
@@ -438,13 +439,13 @@ def test_server_depmgr_validate_lock_confirmation_valid(
     }
 
     # Act
-    assigned, devices = server_depmgr._validate_lock_confirmation(
+    assigned, concrete = server_depmgr._validate_lock_confirmation(
         data, suite, existing_devices
     )
 
     # Assert
     assert assigned == {}
-    assert devices == set(devices)
+    assert concrete == set(devices)
 
 
 @pytest.mark.parametrize(
