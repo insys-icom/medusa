@@ -210,15 +210,8 @@ class ServerDepManager(DepManager):
             close_session = True
 
         # Remove the session from local bookkeeping
-        if close_session:
-            with self._state_lock:
-                self.active_sessions.pop(suite, None)
-                LOGGER.info(
-                    f"[SERVER-DEPMGR] Released {sorted(devices_to_free)} and finished session '{session_id}'."
-                )
-        else:
-            with self._state_lock:
-                self.active_sessions[suite] = (session_id, remaining_devices)
+        self._update_local_session(suite, session_id, remaining_devices, devices_to_free, close_session)
+
 
     def keepalive(self) -> None:
         """Send keepalive-requests for all active sessions."""
@@ -525,10 +518,14 @@ class ServerDepManager(DepManager):
 
         remaining_devices = session_devices - devices_to_free
 
-        with self._state_lock:
-            if close_session:
+        if close_session:
+            with self._state_lock:
                 self.active_sessions.pop(suite, None)
-            else:
+                LOGGER.info(
+                    f"[SERVER-DEPMGR] Released {sorted(devices_to_free)} and finished session '{session_id}'."
+                )
+        else:
+            with self._state_lock:
                 self.active_sessions[suite] = (session_id, remaining_devices)
 
 
