@@ -3,6 +3,9 @@ import requests
 
 from medusa.cli import _keepalive, _parse_dependencies, _send_lock, free
 
+SESSION_ID = "1234-5678-9014"
+SERVER_URL = "http://localhost:8081"
+
 
 class FakeResponse:
     def __init__(
@@ -20,16 +23,16 @@ class FakeResponse:
 @pytest.mark.parametrize(
     "dependencies, expected",
     [
-        ([], ([], {})),
-        (["dev1"], (["dev1"], {})),
-        (["dev1", "dev2"], (["dev1", "dev2"], {})),
-        (["dynamic:$DUT=a"], ([], {"$DUT": ["a"]})),
-        (["dynamic:$DUT=a,b,c"], ([], {"$DUT": ["a", "b", "c"]})),
-        (
+        pytest.param([], ([], {})),
+        pytest.param(["dev1"], (["dev1"], {})),
+        pytest.param(["dev1", "dev2"], (["dev1", "dev2"], {})),
+        pytest.param(["dynamic:$DUT=a"], ([], {"$DUT": ["a"]})),
+        pytest.param(["dynamic:$DUT=a,b,c"], ([], {"$DUT": ["a", "b", "c"]})),
+        pytest.param(
             ["dev1", "dynamic:$DUT=a,b", "dev2"],
             (["dev1", "dev2"], {"$DUT": ["a", "b"]}),
         ),
-        (
+        pytest.param(
             ["dynamic:$DUT1=a,b", "dynamic:$DUT2=c"],
             ([], {"$DUT1": ["a", "b"], "$DUT2": ["c"]}),
         ),
@@ -48,16 +51,18 @@ def test_parse_dependencies_success(
     "dependencies, expected",
     [
         # Only the first "=" separates name and values
-        (["dynamic:$DUT=a=b"], ([], {"$DUT": ["a=b"]})),
+        pytest.param(["dynamic:$DUT=a=b"], ([], {"$DUT": ["a=b"]})),
         # Empty value list yields one empty string
-        (["dynamic:$DUT="], ([], {"$DUT": [""]})),
+        pytest.param(["dynamic:$DUT="], ([], {"$DUT": [""]})),
         # Empty entries and whitespace are kept as-is
-        (["dynamic:$DUT=a,,b"], ([], {"$DUT": ["a", "", "b"]})),
-        (["dynamic:$DUT=a, b"], ([], {"$DUT": ["a", " b"]})),
+        pytest.param(["dynamic:$DUT=a,,b"], ([], {"$DUT": ["a", "", "b"]})),
+        pytest.param(["dynamic:$DUT=a, b"], ([], {"$DUT": ["a", " b"]})),
         # Duplicate name: the last one wins
-        (["dynamic:$DUT=a", "dynamic:$DUT=b"], ([], {"$DUT": ["b"]})),
+        pytest.param(
+            ["dynamic:$DUT=a", "dynamic:$DUT=b"], ([], {"$DUT": ["b"]})
+        ),
         # Prefix is case-sensitive, so this is a static dependency
-        (["Dynamic:$DUT=a"], (["Dynamic:$DUT=a"], {})),
+        pytest.param(["Dynamic:$DUT=a"], (["Dynamic:$DUT=a"], {})),
     ],
 )
 def test_parse_dependencies_edge_cases(
@@ -75,7 +80,7 @@ def test_parse_dependencies_missing_equals_raises() -> None:
         )  # Missing "=" should raise ValueError
 
 
-# Tests for _send_lock
+# Tests for _send_lock()
 def test_send_lock_success(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -89,7 +94,7 @@ def test_send_lock_success(
         return FakeResponse(
             200,
             data={
-                "session_id": "1234-5678-9014",
+                "session_id": SESSION_ID,
                 "devices": ["dev1"],
                 "deps_assigned": {"$DUT": "dev2"},
             },
@@ -98,14 +103,12 @@ def test_send_lock_success(
     monkeypatch.setattr("medusa.cli.requests.post", fake_post)
 
     # Act
-    result = _send_lock(
-        ["dev1"], {"$DUT": ["dev3", "dev2"]}, "http://localhost:8080"
-    )
+    result = _send_lock(["dev1"], {"$DUT": ["dev3", "dev2"]}, SERVER_URL)
 
     # Assert
-    assert result == "1234-5678-9014"
+    assert result == SESSION_ID
     assert request_data == {
-        "url": "http://localhost:8080/lock",
+        "url": f"{SERVER_URL}/lock",
         "json": {
             "deps_static": ["dev1"],
             "deps_dynamic": {"$DUT": ["dev2", "dev3"]},
@@ -123,7 +126,7 @@ def test_send_lock_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     # Act
-    result = _send_lock(["dev1"], {}, "http://localhost:8080")
+    result = _send_lock(["dev1"], {}, SERVER_URL)
 
     # Assert
     assert result is None
@@ -140,7 +143,7 @@ def test_send_lock_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     # Act
-    result = _send_lock(["dev1"], {}, "http://localhost:8080")
+    result = _send_lock(["dev1"], {}, SERVER_URL)
 
     # Assert
     assert result is None
@@ -162,7 +165,7 @@ def test_send_lock_invalid_session_id(
     )
 
     # Act
-    result = _send_lock(["dev1"], {}, "http://localhost:8080")
+    result = _send_lock(["dev1"], {}, SERVER_URL)
 
     # Assert
     assert result is None
@@ -184,20 +187,20 @@ def test_free_success(
         request_data["timeout"] = timeout
         return FakeResponse(
             200,
-            data={"session_id": "1234-5678-9014", "devices": ["dev1", "dev2"]},
+            data={"session_id": SESSION_ID, "devices": ["dev1", "dev2"]},
         )
 
     monkeypatch.setattr("medusa.cli.requests.post", fake_post)
 
     # Act
-    result = free("1234-5678-9014", "http://localhost:8080")
+    result = free(SESSION_ID, SERVER_URL)
 
     # Assert
     assert result is True
     assert request_data == {
-        "url": "http://localhost:8080/free",
+        "url": f"{SERVER_URL}/free",
         "json": {
-            "session_id": "1234-5678-9014",
+            "session_id": SESSION_ID,
         },
         "timeout": 5,
     }
@@ -212,7 +215,7 @@ def test_free_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     # Act
-    result = free("1234-5678", "http://localhost:8080")
+    result = free("1234-5678", SERVER_URL)
 
     # Assert
     assert result is False
@@ -229,7 +232,7 @@ def test_free_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     # Act
-    result = free("1234-5678-9014", "http://localhost:8080")
+    result = free(SESSION_ID, SERVER_URL)
 
     # Assert
     assert result is False
@@ -254,7 +257,7 @@ def test_keepalive_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("medusa.cli.time.sleep", lambda seconds: None)
 
     # Act
-    _keepalive("1234-5678-9014", "http://localhost:8080")
+    _keepalive(SESSION_ID, SERVER_URL)
 
     # Assert
     assert calls == 1
@@ -271,7 +274,7 @@ def test_keepalive_rejected(
     monkeypatch.setattr("medusa.cli.time.sleep", lambda seconds: None)
 
     # Act
-    _keepalive("1234-5678-9014", "http://localhost:8080")
+    _keepalive(SESSION_ID, SERVER_URL)
 
     # Assert
     assert "Keepalive rejected: 500 Internal error" in caplog.text
@@ -292,7 +295,7 @@ def test_keepalive_expired(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("medusa.cli.time.sleep", lambda seconds: None)
 
     # Act
-    _keepalive("1234-5678-9014", "http://localhost:8080")
+    _keepalive(SESSION_ID, SERVER_URL)
 
     # Assert
     assert calls == 2
