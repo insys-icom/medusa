@@ -231,10 +231,12 @@ def main() -> None:
             from .server import start_server
 
             host = arguments["HOST"] or "127.0.0.1"
-            port = int(arguments["PORT"] or (
-                arguments["HOST"]
-                if arguments["HOST"] and arguments["HOST"].isdigit()
-                else 8081
+            port = int(
+                arguments["PORT"]
+                or (
+                    arguments["HOST"]
+                    if arguments["HOST"] and arguments["HOST"].isdigit()
+                    else 8081
                 )
             )
 
