@@ -32,6 +32,7 @@ def test_create_session() -> None:
 
 
 # Tests for DepLockManager
+# Tests for _resolve_and_assign_dependencies()
 @pytest.mark.parametrize(
     "static_deps, dynamic_deps",
     [
@@ -195,6 +196,7 @@ def test_lock_unknown_session() -> None:
     assert manager.active_locks == {}
 
 
+# Tests for _release_session()
 def test_release_selected_devices() -> None:
     # Arrange
     manager = DepLockManager()
@@ -283,6 +285,7 @@ def test_release_device_not_owned_by_session() -> None:
     assert manager.active_locks == {"dev1": session_id}
 
 
+# Test for _get_expired_sessions()
 def test_get_expired_sessions() -> None:
     # Arrange
     manager = DepLockManager()
@@ -301,6 +304,7 @@ def test_get_expired_sessions() -> None:
     assert result == [expired]
 
 
+# Test for _reclaim_session()
 def test_reclaim_session() -> None:
     # Arrange
     manager = DepLockManager()
@@ -330,6 +334,7 @@ class FakeRequest:
         return self.data
 
 
+# Tests for _parse_lock_request()
 @pytest.mark.parametrize(
     "data",
     [
@@ -430,6 +435,7 @@ def test_parse_request_invalid_body(
     assert message in result.text
 
 
+# Tests for _prepare_lock_dependencies()
 def test_prepare_lock_dependencies() -> None:
     # Arrange
     server = LockServer()
@@ -477,6 +483,7 @@ def test_prepare_lock_dependencies_invalid(
     assert message in result.text
 
 
+# Tests for _parse_alive_request()
 def test_parse_alive_request_valid() -> None:
     # Arrange
     server = LockServer()
@@ -522,6 +529,7 @@ def test_parse_alive_request_invalid_session_id(
     assert expected_message in result.text
 
 
+# Tests for _parse_free_request()
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
@@ -579,6 +587,7 @@ def test_parse_free_request_invalid(data: dict, expected_message: str) -> None:
     assert expected_message in result.text
 
 
+# Tests for handler functions with unknown session
 @pytest.mark.parametrize(
     ("handler", "payload"),
     [
@@ -604,6 +613,7 @@ def test_handler_unknown_session(handler: str, payload: dict) -> None:
     assert '"status": "error"' in response.text
 
 
+# Tests for _handle_lock()
 def test_handle_lock_success() -> None:
     # Arrange
     server = LockServer()
@@ -676,6 +686,7 @@ def test_handle_lock_extends_session() -> None:
     assert '"devices": ["dev1", "dev2"]' in response.text
 
 
+# Tests for _handle_alive()
 def test_handle_alive_success() -> None:
     # Arrange
     server = LockServer()
@@ -698,6 +709,7 @@ def test_handle_alive_success() -> None:
     assert session.last_alive > previous_last_alive
 
 
+# Tests for _handle_free()
 @pytest.mark.parametrize(
     ("extra", "status_code", "status"),
     [
@@ -722,6 +734,7 @@ def test_handle_free(extra: dict, status_code: int, status: str) -> None:
     assert f'"status": "{status}"' in response.text
 
 
+# Tests for _handle_status()
 def test_handle_status_empty() -> None:
     # Arrange
     server = LockServer()
@@ -755,6 +768,7 @@ def test_handle_status_active_session() -> None:
     assert server._format_datetime(session.last_alive) in response.text
 
 
+# Tests for server startup and cleanup
 def test_server_startup_and_cleanup() -> None:
     # Arrange
     server = LockServer()
@@ -778,6 +792,7 @@ def test_server_startup_and_cleanup() -> None:
     asyncio.run(run_lifecycle())
 
 
+# Tests for start_server()
 @pytest.mark.parametrize("port", ["1", "8082", "65535"])
 def test_start_server(monkeypatch: pytest.MonkeyPatch, port: str) -> None:
     # Arrange
@@ -805,6 +820,7 @@ def test_start_server_invalid_port(port: str) -> None:
         start_server(port=port)
 
 
+# Tests for normalize_server_url()
 @pytest.mark.parametrize(
     "server, expected",
     [
