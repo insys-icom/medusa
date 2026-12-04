@@ -19,7 +19,7 @@ class FakeResponse:
         return self._data
 
 
-# Tests for _parse_dependencies
+# Tests for _parse_dependencies()
 @pytest.mark.parametrize(
     "dependencies, expected",
     [
@@ -46,7 +46,6 @@ def test_parse_dependencies_success(
     assert output == expected  # Assert
 
 
-# Edge cases for _parse_dependencies
 @pytest.mark.parametrize(
     "dependencies, expected",
     [
@@ -173,7 +172,7 @@ def test_send_lock_invalid_session_id(
     assert "Server did not return a session ID" in caplog.text
 
 
-# Tests for free
+# Tests for free()
 def test_free_success(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -238,7 +237,7 @@ def test_free_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result is False
 
 
-# Tests for _keepalive
+# Tests for _keepalive()
 def test_keepalive_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     # Arrange
     calls = 0
