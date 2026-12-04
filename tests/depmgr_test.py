@@ -1,11 +1,14 @@
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 import requests
 
+from medusa.data import Stage
 from medusa.depmgr import LocalDepManager, ServerDepManager, get_dep_manager
+from medusa.settings import Settings
+from medusa.suite import DynDep, Suite
 
 URL = "http://localhost:8081"
 SESSION_ID = "1234-5678-9014"
@@ -17,7 +20,7 @@ class FakeSuite:
     def __init__(self) -> None:
         self.full_name = "suite"
         self.deps_static = {"dev1"}
-        self.deps_dynamic = {}
+        self.deps_dynamic: dict[str, DynDep] = {}
 
     @property
     def deps(self) -> set[str]:
@@ -30,7 +33,7 @@ class FakeResponse:
     def __init__(
         self,
         status_code: int,
-        data: dict | None = None,
+        data: dict | list | None = None,
         text: str = "",
         json_error: Exception | None = None,
     ) -> None:
@@ -39,39 +42,43 @@ class FakeResponse:
         self.text = text
         self._json_error = json_error
 
-    def json(self) -> dict:
+    def json(self) -> dict | list:
         if self._json_error:
             raise self._json_error
         return self._data
 
 
-def dyn_dep(options: set[str], value: str | None = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        options=options,
-        has_value=value is not None,
-        value=value,
+def dyn_dep(options: set[str], value: str | None = None) -> DynDep:
+    dep = DynDep(options)
+
+    if value is not None:
+        dep.value = value
+
+    return dep
+
+
+@pytest.fixture
+def stage() -> Stage:
+    return cast(
+        Stage,
+        SimpleNamespace(
+            deps_static_cnt={"dev1": 1, "dev2": 1}, deps_dynamic_cnt={}
+        ),
     )
 
 
 @pytest.fixture
-def stage():
-    return SimpleNamespace(
-        deps_static_cnt={"dev1": 1, "dev2": 1}, deps_dynamic_cnt={}
-    )
+def suite() -> Suite:
+    return cast(Suite, FakeSuite())
 
 
 @pytest.fixture
-def suite():
-    return FakeSuite()
-
-
-@pytest.fixture
-def local_depmgr(stage: SimpleNamespace):
+def local_depmgr(stage: Stage) -> LocalDepManager:
     return LocalDepManager(stage)
 
 
 @pytest.fixture
-def server_depmgr(stage: SimpleNamespace):
+def server_depmgr(stage: Stage) -> ServerDepManager:
     return ServerDepManager(stage, URL)
 
 
@@ -144,7 +151,7 @@ def test_local_depmgr_init(local_depmgr: LocalDepManager) -> None:
 
 # Tests for LocalDepManager.try_lock()
 def test_local_depmgr_try_lock_success(
-    local_depmgr: LocalDepManager, suite: FakeSuite
+    local_depmgr: LocalDepManager, suite: Suite
 ) -> None:
     # Act
     result = local_depmgr.try_lock(suite)
@@ -156,7 +163,7 @@ def test_local_depmgr_try_lock_success(
 
 
 def test_local_depmgr_try_lock_static_unavailable(
-    local_depmgr: LocalDepManager, suite: FakeSuite
+    local_depmgr: LocalDepManager, suite: Suite
 ) -> None:
     # Arrange
     local_depmgr.available.remove("dev1")
@@ -199,14 +206,14 @@ def test_local_depmgr_try_lock_static_unavailable(
 )
 def test_local_depmgr_try_lock_dynamic_success(
     local_depmgr: LocalDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     deps_static: set[str],
-    dep: SimpleNamespace,
+    dep: DynDep,
     busy: set[str],
     expected_value: str,
 ) -> None:
     # Arrange
-    suite.deps_static = deps_static
+    suite.deps_static = frozenset(deps_static)
     suite.deps_dynamic = {"$DUT": dep}
     local_depmgr.available -= busy
     local_depmgr.in_use |= busy
@@ -223,18 +230,12 @@ def test_local_depmgr_try_lock_dynamic_success(
 
 def test_local_depmgr_try_lock_dynamic_failed(
     local_depmgr: LocalDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Arrange
-    suite.deps_static = set()
-    suite.deps_dynamic = {
-        "$DUT": SimpleNamespace(
-            has_value=False,
-            options={"dev1", "dev2"},
-            value=None,
-        )
-    }
+    suite.deps_static = cast(frozenset[str], set())
+    suite.deps_dynamic = {"$DUT": dyn_dep({"dev1", "dev2"})}
 
     monkeypatch.setattr(
         "medusa.depmgr.resolve_dynamic_dependencies",
@@ -260,13 +261,13 @@ def test_local_depmgr_try_lock_dynamic_failed(
 )
 def test_local_depmgr_free(
     local_depmgr: LocalDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     devices: set[str] | None,
     expected_available: set[str],
     expected_in_use: set[str],
 ) -> None:
     # Arrange
-    suite.deps_static = {"dev1", "dev2"}
+    suite.deps_static = cast(frozenset[str], {"dev1", "dev2"})
     local_depmgr.available.clear()
     local_depmgr.in_use.update({"dev1", "dev2"})
 
@@ -286,7 +287,7 @@ def test_local_depmgr_free(
     ],
 )
 def test_local_depmgr_free_invalid_devices(
-    local_depmgr: LocalDepManager, suite: FakeSuite, devices: set[str]
+    local_depmgr: LocalDepManager, suite: Suite, devices: set[str]
 ) -> None:
     # Act / Assert
     with pytest.raises(AssertionError):
@@ -304,7 +305,7 @@ def test_server_depmgr_init(server_depmgr: ServerDepManager) -> None:
 
 # Tests for _get_session_data()
 def test_server_depmgr_get_session_data_empty(
-    server_depmgr: ServerDepManager, suite: FakeSuite
+    server_depmgr: ServerDepManager, suite: Suite
 ) -> None:
     # Act
     session_id, devices = server_depmgr._get_session_data(suite)
@@ -315,7 +316,7 @@ def test_server_depmgr_get_session_data_empty(
 
 
 def test_server_depmgr_get_session_data_existing(
-    server_depmgr: ServerDepManager, suite: FakeSuite
+    server_depmgr: ServerDepManager, suite: Suite
 ) -> None:
     # Arrange
     server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev1", "dev2"})
@@ -340,9 +341,9 @@ def test_server_depmgr_get_session_data_existing(
 )
 def test_server_depmgr_build_lock_payload(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     session_id: str | None,
-    expected_extra: dict[str, str] | None,
+    expected_extra: dict[str, str],
 ) -> None:
     # Act
     payload = server_depmgr._build_lock_payload(suite, session_id)
@@ -426,7 +427,9 @@ def test_server_depmgr_extract_session_id(
     response = FakeResponse(200, {"session_id": SESSION_ID})
 
     # Act
-    result = server_depmgr._extract_session_id(response, session_id)
+    result = server_depmgr._extract_session_id(
+        cast(requests.Response, response), session_id
+    )
 
     # Assert
     assert result == ({"session_id": SESSION_ID}, SESSION_ID)
@@ -481,7 +484,9 @@ def test_server_depmgr_extract_session_id_invalid(
     log: str,
 ) -> None:
     # Act
-    result = server_depmgr._extract_session_id(response, session_id)
+    result = server_depmgr._extract_session_id(
+        cast(requests.Response, response), session_id
+    )
 
     # Assert
     assert result is None
@@ -490,7 +495,7 @@ def test_server_depmgr_extract_session_id_invalid(
 
 # Tests for _validate_dynamic_assignments()
 def test_server_depmgr_validate_dynamic_assignments_valid(
-    server_depmgr: ServerDepManager, suite: FakeSuite
+    server_depmgr: ServerDepManager, suite: Suite
 ) -> None:
     # Arrange
     suite.deps_dynamic = {"$DUT": dyn_dep({"dev1", "dev2"})}
@@ -538,8 +543,8 @@ def test_server_depmgr_validate_dynamic_assignments_valid(
 )
 def test_server_depmgr_validate_dynamic_assignments_invalid(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
-    dep: SimpleNamespace,
+    suite: Suite,
+    dep: DynDep,
     assigned: dict[str, str],
     match: str,
 ) -> None:
@@ -561,7 +566,7 @@ def test_server_depmgr_validate_dynamic_assignments_invalid(
 )
 def test_server_depmgr_validate_lock_confirmation_valid(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     existing_devices: set[str],
     devices: list[str],
 ) -> None:
@@ -629,13 +634,13 @@ def test_server_depmgr_validate_lock_confirmation_valid(
 )
 def test_server_depmgr_validate_lock_confirmation_invalid(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     deps_static: set[str],
     data: dict,
     match: str,
 ) -> None:
     # Arrange
-    suite.deps_static = deps_static
+    suite.deps_static = frozenset(deps_static)
 
     # Act / Assert
     with pytest.raises(ValueError, match=match):
@@ -654,7 +659,7 @@ def test_server_depmgr_validate_lock_confirmation_invalid(
 )
 def test_server_depmgr_update_local_session(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     session_devices: set[str],
     close_session: bool,
     expected: tuple | None,
@@ -683,6 +688,7 @@ def test_server_depmgr_send_lock_request_success(
     response = server_depmgr._send_lock_request(payload, None)
 
     # Assert
+    assert response is not None
     assert response.status_code == 200
     assert calls == [(f"{URL}/lock", payload, 5)]
 
@@ -762,6 +768,7 @@ def test_server_depmgr_send_free_request_success(
     response = server_depmgr._send_free_request(payload)
 
     # Assert
+    assert response is not None
     assert response.status_code == status_code
     assert calls == [(f"{URL}/free", payload, 5)]
 
@@ -852,7 +859,7 @@ def test_server_depmgr_send_keepalive_request_failure(
 # Tests for try_lock()
 def test_server_depmgr_try_lock_success(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     patch_lock_flow: Callable[..., list],
 ) -> None:
     # Arrange
@@ -886,7 +893,7 @@ def test_server_depmgr_try_lock_success(
 )
 def test_server_depmgr_try_lock_request_failure(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     patch_lock_flow: Callable[..., list],
     caplog: pytest.LogCaptureFixture,
     response,
@@ -914,7 +921,7 @@ def test_server_depmgr_try_lock_request_failure(
 )
 def test_server_depmgr_try_lock_request_invalid_confirmation(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     patch_lock_flow: Callable[..., list],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -941,7 +948,7 @@ def test_server_depmgr_try_lock_request_invalid_confirmation(
 
 def test_server_depmgr_try_lock_extends_session(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     patch_lock_flow: Callable[..., list],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -949,12 +956,18 @@ def test_server_depmgr_try_lock_extends_session(
     server_depmgr.active_sessions[suite] = (SESSION_ID, {"dev2"})
     patch_lock_flow(confirmation=({}, {"dev1", "dev2"}))
     sent = []
+
+    def fake_send_lock_request(
+        payload: dict,
+        session_id: str | None,
+    ) -> requests.Response:
+        sent.append((payload, session_id))
+        return cast(requests.Response, FakeResponse(200))
+
     monkeypatch.setattr(
         server_depmgr,
         "_send_lock_request",
-        lambda payload, session_id: (
-            sent.append((payload, session_id)) or FakeResponse(200)
-        ),
+        fake_send_lock_request,
     )
 
     # Act
@@ -1035,7 +1048,7 @@ def test_server_depmgr_try_lock_extends_session(
 )
 def test_server_depmgr_free(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     monkeypatch: pytest.MonkeyPatch,
     devices: set[str] | None,
     response: FakeResponse | None,
@@ -1064,7 +1077,7 @@ def test_server_depmgr_free(
 
 def test_server_depmgr_free_without_session(
     server_depmgr: ServerDepManager,
-    suite: FakeSuite,
+    suite: Suite,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1098,7 +1111,10 @@ def test_server_depmgr_keepalive(
 ) -> None:
     # Arrange
     for session_id in session_ids:
-        server_depmgr.active_sessions[FakeSuite()] = (session_id, {"dev1"})
+        server_depmgr.active_sessions[cast(Suite, FakeSuite())] = (
+            session_id,
+            {"dev1"},
+        )
 
     sent_sessions = []
 
@@ -1126,10 +1142,11 @@ def test_server_depmgr_keepalive(
     ],
 )
 def test_get_dep_manager(
-    stage: SimpleNamespace, server_url: str | None, expected_type: type
+    stage: Stage, server_url: str | None, expected_type: type
 ) -> None:
     # Act
-    depmgr = get_dep_manager(stage, SimpleNamespace(server_url=server_url))
+    settings = cast(Settings, SimpleNamespace(server_url=server_url))
+    depmgr = get_dep_manager(stage, settings)
 
     # Assert
     assert type(depmgr) is expected_type

@@ -404,6 +404,7 @@ def test_parse_lock_request_invalid(
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+    assert result.text is not None
     assert expected_message in result.text
 
 
@@ -432,6 +433,7 @@ def test_parse_request_invalid_body(
 
     # Assert
     assert result.status == 400
+    assert result.text is not None
     assert message in result.text
 
 
@@ -443,7 +445,7 @@ def test_prepare_lock_dependencies() -> None:
     # Act
     result = server._prepare_lock_dependencies(
         ["dev1", "dev2"],
-        {"$DUT": {"dev2", "dev3"}, "$PORT": {"dev4", "dev5"}},
+        {"$DUT": ["dev2", "dev3"], "$PORT": ["dev4", "dev5"]},
     )
 
     # Assert
@@ -469,7 +471,7 @@ def test_prepare_lock_dependencies() -> None:
     ],
 )
 def test_prepare_lock_dependencies_invalid(
-    static: list[str], dynamic: dict[str, set[str]], message: str
+    static: list[str], dynamic: dict[str, list[str]], message: str
 ) -> None:
     # Arrange
     server = LockServer()
@@ -480,6 +482,7 @@ def test_prepare_lock_dependencies_invalid(
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+    assert result.text is not None
     assert message in result.text
 
 
@@ -526,6 +529,7 @@ def test_parse_alive_request_invalid_session_id(
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+    assert result.text is not None
     assert expected_message in result.text
 
 
@@ -584,6 +588,7 @@ def test_parse_free_request_invalid(data: dict, expected_message: str) -> None:
     # Assert
     assert isinstance(result, web.Response)
     assert result.status == 400
+    assert result.text is not None
     assert expected_message in result.text
 
 
@@ -772,7 +777,7 @@ def test_handle_status_active_session() -> None:
 def test_server_startup_and_cleanup() -> None:
     # Arrange
     server = LockServer()
-    app = {}
+    app: dict[str, asyncio.Task] = {}
 
     async def run_lifecycle() -> None:
         # Act: Startup
