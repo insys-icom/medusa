@@ -17,22 +17,15 @@ if TYPE_CHECKING:
     from .settings import Settings
 
 
-# TODO(SHO): Unter Subcommands bei "server" noch anfügen: "See `help server` for more information."
-# TODO(SHO): Kurze Option hinzufügen für --server, z.B. -S
-# TODO(SHO): Bei `medusa server` kannst du dir --host und --port als eigene
-# Optionen sparen, lieber einfach [[HOST] PORT] ohne Bindestriche damit es
-# ähnlicher zur `--server` Option ist.
-# TODO(SHO): Bei lock/free sollte die --server option vor den DEVICES/UUID
-# arguments kommen
 HELP = f"""Medusa: Run Robot Framework suites with depdendency-aware parallelization
 
 Usage:
-  medusa run [-v] [-d OUTPUTDIR] [-f FILTER]... [-t TIMEOUT] [--server SERVER] [--] ROBOTARGS...
+  medusa run [-v] [-d OUTPUTDIR] [-f FILTER]... [-t TIMEOUT] [-S SERVER] [--] ROBOTARGS...
   medusa stats [-v] [-f FILTER]... [-s SELECTION] [--] ROBOTARGS...
-  medusa server [-v] [--host HOST] [--port PORT]
-  medusa lock [-v] DEVICES... [--server SERVER]
-  medusa free [-v] UUID [--server SERVER]
-  medusa status [-v] [--server SERVER]
+  medusa server [-v] [[HOST] PORT]
+  medusa lock [-v] [-S SERVER] DEVICES...
+  medusa free [-v] [-S SERVER] UUID
+  medusa status [-v] [-S SERVER]
   medusa help [filter|timeout|server]
   medusa version
 
@@ -41,10 +34,15 @@ Subcommands:
   run            Run the given robot suite(s).
   stats          Display information about the given robot suite(s). Outputs
                  all information by default, see -s if you want less output.
-  server         Start the Medusa lock server.
-  lock           Lock dependencies using the lock server.
-  free           Release a lock session.
-  status         Show currently active lock sessions.
+  server         Start the Medusa lock server. See 'help server' for more
+                 information.
+  lock           Lock dependencies using the lock server. Dynamic dependencies
+                 use this format:    dynamic:NAME=OPTION1,OPTION2
+                 The command stays active and sends periodic keepalive requests.
+                 Press Ctrl+C to release the session.
+  free           Release all dependencies belonging to the specified session.
+  status         Show active lock sessions, their locked dependencies and
+                 least keepalive times.
   version        Show Medusa version.
 
 Arguments:
@@ -53,6 +51,7 @@ Arguments:
                  separate them from the medusa options.
   DEVICES        Dependencies to lock. Supports static and dynamic
                  dependencies.
+  UUID           The session ID of a lock session.
 
 Options:
   -d --outputdir OUTPUTDIR  Store results in OUTPUTDIR, must not already exist.
@@ -68,11 +67,12 @@ Options:
   -t --timeout TIMEOUT      Timeout for each suite. See `help timeout` for a
                             detailed description.
   -v --verbose              Enable debug logging.
-  --host HOST               Address the Medusa lock server listens on.
-                            [default: 127.0.0.1]
-  --port PORT               Port the Medusa lock server listens on.
-                            [default: 8081]
-  -S --server SERVER           Address of the Medusa lock server (HOST[:PORT]).
+  -S --server SERVER        Address of the Medusa lock server (HOST:PORT).
+                            Can also be configured by using MEDUSA_SERVER.
+                            Overrides the environment variable.
+
+Environment Variables:
+  MEDUSA_SERVER  Address of the Medusa lock server (HOST:PORT).
 
 Medusa is open source software licensed under the Apache License, Version 2.0.
 Source code and license text can be viewed at:
@@ -131,74 +131,46 @@ HELP_FILTER = """Filters:
                         # for those that also contain 'two'.
 """
 
-# TODO(SHO): Lieber NAME=OPTION1,OPTION2 als DEVICE1,DEVICE2 - müssen nicht
-# devices sein
-# TODO(SHO): die info zum format von dynamischen dependencies lieber direkt
-# bei medusa lock zum hilfetext hinzufügen
-# TODO(SHO): Ich würde das noch etwas kürzen, lieber nicht nochmal die Optionen
-# komplett beschreiben (ist ja schon im anderen Hilfetext beschrieben) damit
-# die Beispiele mehr im Vordergrund stehen
-# TODO(SHO): Die Umgebungsvariable würde ich schon im Haupt-Hilfetext erwähnen
-# bei der --server Option (Oder in einer separaten section
-# "Environment Variables")
 HELP_SERVER = """Server:
   Manage dependencies across multiple Medusa instances using the lock server.
 
-  Commands:
-    medusa server [-v] [--host HOST] [--port PORT]
-        Start the Medusa lock server.
+  medusa server [HOST] [PORT]
+    Start the Medusa lock server.
 
-    medusa run [--server SERVER] [--] ROBOTARGS...
-        Run the given Robot Framework suites.
-        If a server is configured, dependencies are managed through the lock server.
-        Otherwise, the local dependency manager is used.
-
-    medusa lock DEVICES... [--server SERVER]
-        Lock one or more dependencies. Supports static and dynamic dependencies.
-        The command stays active and sends periodic keepalive requests.
-        Press Ctrl+C to release the session.
-
-    medusa free UUID [--server SERVER]
-        Release all dependencies belonging to the specified session.
-        UUID is the session ID shown by 'medusa status'.
-
-    medusa status [--server SERVER]
-        Show active lock sessions, their locked dependencies and keepalive times.
-
-  Dynamic dependencies use the format:
-    dynamic:NAME=DEVICE1,DEVICE2
-
-  Server configuration:
-    Server startup:
-        --host HOST     Address the server listens on. [default: 127.0.0.1]
-        --port PORT     Port the server listens on. [default: 8081]
+  Configuration:
+    HOST     Address the server listens on. [default: 127.0.0.1]
+    PORT     Port the server listens on. [default: 8081]
 
   Client connection:
-    --server SERVER     Specify the server address (HOST[:PORT]).
-    MEDUSA_SERVER       Environment variable for the server address.
+    -S SERVER       Specify the server address (HOST[:PORT]).
+    MEDUSA_SERVER   Environment variable for the server address.
+                    Has to be set for each client that wants to connect to
+                    the server.
 
-  --server takes precedence over MEDUSA_SERVER.
+  -S takes precedence over MEDUSA_SERVER.
   If neither is specified, lock, free and status use 127.0.0.1:8081.
-  For run, a server is only used if --server or MEDUSA_SERVER is set.
+  For 'run', a server is only used if -S or MEDUSA_SERVER is set.
   Otherwise, the local dependency manager is used.
 
   Examples:
     # Start the lock server
-    medusa server --host 127.0.0.1 --port 8081
+    medusa server
+    medusa server 127.0.0.1 8081
+    medusa server 127.0.0.1:8081
 
     # Connect clients to a specific server
-    medusa run tests/robot/test.robot --server 127.0.0.1:8081
-    medusa lock device1 device2 --server 127.0.0.1:8081
-    medusa lock dynamic:deviceGroup=device1,device2 --server 127.0.0.1:8081
-    medusa free 123e4567-e89b-12d3-a456-426614174000 --server 127.0.0.1:8081
-    medusa status --server 127.0.0.1:8081
+    medusa run -S 127.0.0.1:8081 tests/robot/test.robot
+    medusa lock -S 127.0.0.1:8081 device1 device2
+    medusa free -S 127.0.0.1:8081 123e4567-e89b-12d3-a456-426614174000
+    medusa status -S 127.0.0.1:8081
 
-    # Alternatively, configure the server using an environment variable
+    # Alternatively, using an environment variable
     export MEDUSA_SERVER=127.0.0.1:8081
     medusa run tests/robot/test.robot
-    medusa lock device1 device2
+    medusa lock option1 option2
     medusa free UUID
     medusa status
+    unset MEDUSA_SERVER
 """
 
 
@@ -258,7 +230,18 @@ def main() -> None:
         elif arguments["server"]:
             from .server import start_server
 
-            start_server(arguments["--host"], arguments["--port"])
+            host = arguments["HOST"] or "127.0.0.1"
+            port = int(arguments["PORT"] or (
+                arguments["HOST"]
+                if arguments["HOST"] and arguments["HOST"].isdigit()
+                else 8081
+                )
+            )
+
+            if arguments["HOST"] and not arguments["PORT"]:
+                host = "127.0.0.1"
+
+            start_server(host, port)
         else:
             from pathlib import Path
 
