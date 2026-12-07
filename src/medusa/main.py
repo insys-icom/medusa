@@ -332,7 +332,7 @@ def add_file_logger(settings: "Settings"):
     # We write everything to file, log_level should only affect stdout output
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
-    file_handler.setLevel(logging.DEBUG)
+    file_handler.setLevel(logging.INFO)
 
     LOGGER.addHandler(file_handler)
 

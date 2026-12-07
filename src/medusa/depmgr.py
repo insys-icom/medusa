@@ -60,8 +60,8 @@ class LocalDepManager(DepManager):
         assignments = resolve_dynamic_dependencies(available_options)
 
         if assignments is None:
-            LOGGER.error(
-                f"[LOCAL-DEPMGR] Failed to resolve dynamic dependencies for suite '{suite.full_name}'"
+            LOGGER.debug(
+                f"Failed to resolve dynamic dependencies for suite '{suite.full_name}'"
             )
             return False
 
@@ -123,7 +123,7 @@ class ServerDepManager(DepManager):
 
         if response is None:
             LOGGER.error(
-                f"[SERVER-DEPMGR] Failed to send lock request for suite '{suite.full_name}'"
+                f"Failed to send lock request for suite '{suite.full_name}'"
             )
             return False
 
@@ -131,9 +131,6 @@ class ServerDepManager(DepManager):
         session_data = self._extract_session_id(response, session_id)
 
         if session_data is None:
-            LOGGER.error(
-                f"[SERVER-DEPMGR] Failed to extract session ID from lock confirmation for suite '{suite.full_name}'"
-            )
             return False
 
         data, session_id = session_data
@@ -144,7 +141,7 @@ class ServerDepManager(DepManager):
                 self._validate_lock_confirmation(data, suite, existing_devices)
             )
         except (ValueError, TypeError) as exc:
-            LOGGER.error(f"[SERVER-DEPMGR] Invalid lock confirmation: {exc}")
+            LOGGER.error(f"Invalid lock confirmation: {exc}")
 
             # Release newly created session if confirmation is invalid
             if not existing_devices:
@@ -164,7 +161,7 @@ class ServerDepManager(DepManager):
             self.active_sessions[suite] = (session_id, concrete_devices)
 
         LOGGER.info(
-            f"[SERVER-DEPMGR] Locked {sorted(concrete_devices)} for session '{session_id}'."
+            f"Locked {sorted(concrete_devices)} for session '{session_id}'."
         )
         return True
 
@@ -178,17 +175,18 @@ class ServerDepManager(DepManager):
         session_id, session_devices = self._get_session_data(suite)
 
         if session_id is None:
-            LOGGER.error(
-                f"[SERVER-DEPMGR] No active sessions found for '{suite.full_name}'."
+            LOGGER.warning(
+                f"No active sessions found for '{suite.full_name}'."
             )
-            return
+            return None
 
         devices_to_free = self._get_devices_to_free(
             session_id, session_devices, devices
         )
 
         if devices_to_free is None:
-            return
+            LOGGER.debug(f"No devices to release for session '{session_id}'.")
+            return None
 
         # Close the session if no devices remain after freeing
         remaining_devices = session_devices - devices_to_free
@@ -201,7 +199,7 @@ class ServerDepManager(DepManager):
         response = self._send_free_request(payload)
 
         if response is None:
-            return
+            return None
 
         # If the session no longer exists on the server
         # consider all locally tracked devices released
@@ -287,23 +285,16 @@ class ServerDepManager(DepManager):
                 f"{self.server_url}/lock", json=payload, timeout=5
             )
             LOGGER.debug(
-                f"[SERVER-DEPMGR] HTTP response received: {response.status_code}"
+                f"HTTP response received: {response.status_code}"
             )
         except requests.RequestException as exc:
-            LOGGER.error(f"[SERVER-DEPMGR] Lock request failed: {exc}")
+            LOGGER.error(f"Lock request failed: {exc}")
             return None
-
-        # TODO(SHO): Wenn eine dependency nicht gelockt werden kann, dann werden
-        # hier für jeden Fehlversuch jede Sekunde zwei Logmeldungen erzeugt - ich
-        # würde das hier nur mit loglevel DEBUG loggen und in add_file_logger von
-        # DEBUG auf INFO wechseln damit das nicht die logdatei vollschreibt.
-        # Es ist normales verhalten, dass eine dependency zeitweise nicht verfügbar
-        # ist, daher würde das hier nur eine info flut sein :)
 
         # Server immediately rejects request if the required dependencies are unavailable
         if response.status_code == 409:
-            LOGGER.warning(
-                "[SERVER-DEPMGR] Lock request rejected: dependencies unavailable."
+            LOGGER.debug(
+                "Lock request rejected: dependencies unavailable."
             )
             return None
 
@@ -312,15 +303,15 @@ class ServerDepManager(DepManager):
         # Es sollte nicht mehr versucht werden, neue suites zu starten (wie wenn man ein
         # mal ctrl+c drückt). Hier ist ERROR als log level angemessen.
         if response.status_code == 404 and session_id is not None:
-            LOGGER.warning(
-                f"[SERVER-DEPMGR] Session '{session_id}' no longer exists on the server."
+            LOGGER.error(
+                f"Session '{session_id}' no longer exists on the server."
             )
             return None
 
         # Handle unexpected HTTP responses
         if response.status_code != 200:
             LOGGER.error(
-                f"[SERVER-DEPMGR] Lock request failed: {response.status_code} {response.text}"
+                f"Lock request failed: {response.status_code} {response.text}"
             )
             return None
 
@@ -338,12 +329,12 @@ class ServerDepManager(DepManager):
                 f"{self.server_url}/free", json=payload, timeout=5
             )
         except requests.RequestException as exc:
-            LOGGER.error(f"[SERVER-DEPMGR] Failed to release session: {exc}")
+            LOGGER.error(f"Failed to release session: {exc}")
             return None
 
         if response.status_code not in (200, 404):
             LOGGER.error(
-                f"[SERVER-DEPMGR] Server rejected free request: {response.status_code} {response.text}"
+                f"Server rejected free request: {response.status_code} {response.text}"
             )
             return None
 
@@ -362,18 +353,24 @@ class ServerDepManager(DepManager):
             )
         except requests.RequestException as exc:
             LOGGER.error(
-                f"[SERVER-DEPMGR] Keepalive request failed for session {session_id}: {exc}"
+                f"Keepalive request failed for session {session_id}: {exc}"
+            )
+            return False
+
+        if response.status_code == 404:
+            LOGGER.warning(
+                f"Keepalive rejected: session '{session_id}' no longer exists."
             )
             return False
 
         if response.status_code != 200:
             LOGGER.error(
-                f"[SERVER-DEPMGR] Keepalive request failed: {response.status_code} {response.text}"
+                f"Keepalive request failed: {response.status_code} {response.text}"
             )
             return False
 
         LOGGER.debug(
-            f"[SERVER-DEPMGR] Keepalive request sent for session '{session_id}'."
+            f"Keepalive request sent for session '{session_id}'."
         )
 
         return True
@@ -406,7 +403,7 @@ class ServerDepManager(DepManager):
             return data, returned_session_id
 
         except (ValueError, TypeError) as exc:
-            LOGGER.error(f"[SERVER-DEPMGR] Invalid lock confirmation: {exc}")
+            LOGGER.error(f"Invalid lock confirmation: {exc}")
             return None
 
     def _validate_dynamic_assignments(
@@ -509,14 +506,14 @@ class ServerDepManager(DepManager):
         devices_to_free = set(devices)
 
         if not devices_to_free:
-            LOGGER.warning(
-                f"[SERVER-DEPMGR] No devices to release for session '{session_id}'."
+            LOGGER.debug(
+                f"No devices to release for session '{session_id}'."
             )
             return None
 
         if not devices_to_free.issubset(session_devices):
-            LOGGER.error(
-                f"[SERVER-DEPMGR] Cannot release devices not owned by session '{session_id}': {sorted(devices_to_free - session_devices)}"
+            LOGGER.warning(
+                f"Cannot release devices not owned by session '{session_id}': {sorted(devices_to_free - session_devices)}"
             )
             return None
 
@@ -537,13 +534,18 @@ class ServerDepManager(DepManager):
         if close_session:
             with self._state_lock:
                 self.active_sessions.pop(suite, None)
-                LOGGER.info(
-                    f"[SERVER-DEPMGR] Released {sorted(devices_to_free)} and finished session '{session_id}'."
-                )
+
+            LOGGER.info(
+                f"Released {sorted(devices_to_free)} and finished session '{session_id}'."
+            )
         else:
             with self._state_lock:
                 self.active_sessions[suite] = (session_id, remaining_devices)
 
+            LOGGER.info(
+                f"Released {sorted(devices_to_free)} from session '{session_id}'."
+                f"Remaining devicces: {sorted(remaining_devices)}."
+            )
 
 def get_dep_manager(stage: "Stage", settings: "Settings") -> DepManager:
     """Create the appropriate dependency manager based on the settings.

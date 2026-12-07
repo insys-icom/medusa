@@ -738,6 +738,7 @@ def test_server_depmgr_send_lock_request_failure(
 ) -> None:
     # Arrange
     fake_post(result)
+    caplog.set_level("DEBUG")
 
     # Act
     response = server_depmgr._send_lock_request({}, session_id)
@@ -886,7 +887,7 @@ def test_server_depmgr_try_lock_success(
         pytest.param(
             FakeResponse(200),
             None,
-            "Failed to extract session ID",
+            None,
             id="invalid_session_id",
         ),
     ],
@@ -909,8 +910,10 @@ def test_server_depmgr_try_lock_request_failure(
     # Assert
     assert response is False
     assert server_depmgr.active_sessions == {}
-    assert log in caplog.text
-
+    if log is not None:
+        assert log in caplog.text
+    else:
+        assert caplog.text == ""
 
 @pytest.mark.parametrize(
     ("session", "expected_released"),
