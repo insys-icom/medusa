@@ -13,19 +13,19 @@ def show_status(server_url: str) -> None:
     try:
         response = requests.get(f"{server_url}/status", timeout=5)
     except requests.RequestException as exc:
-        LOGGER.error(f"[CLI] Status request failed: {exc}")
+        LOGGER.error(f"Status request failed: {exc}")
         return
 
     if response.status_code != 200:
         LOGGER.error(
-            f"[CLI] Status rejected: {response.status_code} {response.text}"
+            f"Status rejected: {response.status_code} {response.text}"
         )
         return
 
     try:
         data = response.json()
     except ValueError:
-        LOGGER.warning("[CLI] Status request returned invalid JSON.")
+        LOGGER.error("Status request returned invalid JSON.")
         return
 
     _print_status(data)
@@ -82,13 +82,13 @@ def lock_dependencies(dependencies: list[str], server_url: str) -> None:
     try:
         _keepalive(session_id, server_url)
     except KeyboardInterrupt:
-        LOGGER.info("[CLI] Lock session interrupted.")
+        LOGGER.info("Lock session interrupted.")
 
         if free(session_id, server_url):
-            LOGGER.info(f"[CLI] Session '{session_id}' released.")
+            LOGGER.info(f"Session '{session_id}' released.")
         else:
             LOGGER.warning(
-                f"[CLI] Could not release session '{session_id}'. The server will reclaim it after timeout."
+                f"Could not release session '{session_id}'. The server will reclaim it after timeout."
             )
 
 
@@ -131,12 +131,12 @@ def _send_lock(
     try:
         response = requests.post(f"{server_url}/lock", json=payload, timeout=5)
     except requests.RequestException as exc:
-        LOGGER.error(f"[CLI] Failed to contact lock server: {exc}")
+        LOGGER.error(f"Failed to contact lock server: {exc}")
         return None
 
     if response.status_code != 200:
         LOGGER.error(
-            f"[CLI] Lock request failed: {response.status_code} {response.text}"
+            f"Lock request failed: {response.status_code} {response.text}"
         )
         return None
 
@@ -147,7 +147,7 @@ def _send_lock(
 
     if not isinstance(session_id, str) or not session_id:
         LOGGER.error(
-            "[CLI] Lock request failed: Server did not return a session ID."
+            "Lock request failed: Server did not return a session ID."
         )
         return None
 
@@ -179,14 +179,14 @@ def _keepalive(session_id: str, server_url: str) -> None:
             return
 
         if response.status_code == 404:
-            LOGGER.error(
-                f"[CLI] Session {session_id} no longer exists on the server."
+            LOGGER.warning(
+                f"Session {session_id} no longer exists on the server."
             )
             return
 
         if response.status_code != 200:
             LOGGER.error(
-                f"[CLI] Keepalive rejected: {response.status_code} {response.text}"
+                f"Keepalive rejected: {response.status_code} {response.text}"
             )
             return
 
@@ -201,15 +201,15 @@ def free(session_id: str, server_url: str) -> bool:
     try:
         response = requests.post(f"{server_url}/free", json=payload, timeout=5)
     except requests.RequestException as exc:
-        LOGGER.error(f"[CLI-FREE] Failed to contact server: {exc}")
+        LOGGER.error(f"Failed to contact server: {exc}")
         return False
 
     if response.status_code != 200:
         LOGGER.error(
-            f"[CLI] Free request failed: {response.status_code} {response.text}"
+            f"Free request failed: {response.status_code} {response.text}"
         )
         return False
 
     result = response.json()
-    LOGGER.info(f"[CLI] Freed dependencies: {result.get('devices', [])}")
+    LOGGER.info(f"Freed dependencies: {result.get('devices', [])}")
     return True
