@@ -10,7 +10,7 @@ from .utils import LOGGER
 def show_status(server_url: str) -> None:
     """Send status-request and print current server status.
 
-    Parameters:
+    Args:
         server_url: The URL of the server to query.
 
     Returns:
@@ -41,7 +41,7 @@ def show_status(server_url: str) -> None:
 def _print_status(data: dict) -> None:
     """Print active sessions and their locked devices.
 
-    Parameters:
+    Args:
         data: A dictionary containing the server status, including active sessions.
 
     Returns:
@@ -80,7 +80,7 @@ def _print_status(data: dict) -> None:
 def _format_datetime(value: str) -> str:
     """Format an ISO-8601 datetime as local time.
 
-    Parameters:
+    Args:
         value: The ISO-8601 datetime string to format.
 
     Returns:
@@ -92,7 +92,7 @@ def _format_datetime(value: str) -> str:
 def lock_dependencies(dependencies: list[str], server_url: str) -> None:
     """Lock the specified dependencies and maintain the session alive until interrupted.
 
-    Parameters:
+    Args:
         dependencies: A list of dependencies to lock.
         server_url: The URL of the lock server.
 
@@ -126,7 +126,7 @@ def _parse_dependencies(
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Parse dependency-arguments into static & dynamic dependencies.
 
-    Parameters:
+    Args:
         dependencies: A list of dependency arguments to parse. Static dependencies
         are plain strings, while dynamic dependencies are prefixed with "dynamic:".
 
@@ -154,7 +154,7 @@ def _send_lock(
 ) -> str | None:
     """Send lock-request to server.
 
-    Parameters:
+    Args:
         static_deps: A list of static dependencies to lock.
         dynamic_deps: A dictionary of dynamic dependencies to lock.
         server_url: The URL of the lock server.
@@ -204,7 +204,7 @@ def _send_lock(
 def _keepalive(session_id: str, server_url: str) -> None:
     """Keep the session alive on the server by sending a keepalive-request every 10 seconds.
 
-    Parameters:
+    Args:
         session_id: The ID of the session to keep alive.
         server_url: The URL of the lock server.
 
@@ -243,7 +243,7 @@ def _keepalive(session_id: str, server_url: str) -> None:
 def free(session_id: str, server_url: str) -> bool:
     """Free the devices of a session by sending a release request to the server.
 
-    Parameters:
+    Args:
         session_id: The ID of the session to free.
         server_url: The URL of the lock server.
 
