@@ -8,7 +8,14 @@ from .utils import LOGGER
 
 
 def show_status(server_url: str) -> None:
-    """Send status-request and print current server status."""
+    """Send status-request and print current server status.
+
+    Parameters:
+        server_url: The URL of the server to query.
+
+    Returns:
+        None. The function prints the server status to the console.
+    """
 
     try:
         response = requests.get(f"{server_url}/status", timeout=5)
@@ -31,8 +38,15 @@ def show_status(server_url: str) -> None:
     _print_status(data)
 
 
-def _print_status(data: dict):
-    """Print active sessions and their locked devices."""
+def _print_status(data: dict) -> None:
+    """Print active sessions and their locked devices.
+
+    Parameters:
+        data: A dictionary containing the server status, including active sessions.
+
+    Returns:
+        None. The function creates the status output.
+    """
 
     sessions = data.get("sessions", [])
 
@@ -44,7 +58,7 @@ def _print_status(data: dict):
         "============================== ACTIVE LOCKS =============================="
     )
     print(f"{'SESSION':<38} {'DEVICES':<10} {'SINCE':<12} {'LAST ALIVE'}")
-    print("=" * 74)  # Devider
+    print("=" * 74)
 
     for session in sessions:
         session_id = session["session_id"]
@@ -60,16 +74,31 @@ def _print_status(data: dict):
             else:
                 print(f"{'':<38} {device:<10} {'':<12} {'':<12}")
 
-        print("-" * 74)  # Devider
+        print("-" * 74)
 
 
 def _format_datetime(value: str) -> str:
-    """Format an ISO-8601 datetime as local time."""
+    """Format an ISO-8601 datetime as local time.
+
+    Parameters:
+        value: The ISO-8601 datetime string to format.
+
+    Returns:
+        The formatted local time as a string in HH:MM:SS format.
+    """
     return datetime.fromisoformat(value).astimezone().strftime("%H:%M:%S")
 
 
 def lock_dependencies(dependencies: list[str], server_url: str) -> None:
-    """Lock the specified dependencies and maintain the session alive until interrupted."""
+    """Lock the specified dependencies and maintain the session alive until interrupted.
+
+    Parameters:
+        dependencies: A list of dependencies to lock.
+        server_url: The URL of the lock server.
+
+    Returns:
+        None. The function maintains the lock session until interrupted.
+    """
 
     static_deps, dynamic_deps = _parse_dependencies(dependencies)
     session_id = _send_lock(static_deps, dynamic_deps, server_url)
@@ -96,7 +125,14 @@ def _parse_dependencies(
     dependencies: list[str],
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Parse dependency-arguments into static & dynamic dependencies.
-    Return a tuple containing a list of static dependencies and a dictionary of dynamic dependencies.
+
+    Parameters:
+        dependencies: A list of dependency arguments to parse. Static dependencies
+        are plain strings, while dynamic dependencies are prefixed with "dynamic:".
+
+    Returns:
+        A tuple containing a list of static dependencies and
+        a dictionary of dynamic dependencies.
     """
 
     static_deps = []
@@ -116,9 +152,16 @@ def _parse_dependencies(
 def _send_lock(
     static_deps: list[str], dynamic_deps: dict[str, list[str]], server_url: str
 ) -> str | None:
-    """Send lock-request to server and returns the session_id.
-    Return None if the request fails or the server does not provide a session ID.
-    Else return the session ID.
+    """Send lock-request to server.
+
+    Parameters:
+        static_deps: A list of static dependencies to lock.
+        dynamic_deps: A dictionary of dynamic dependencies to lock.
+        server_url: The URL of the lock server.
+
+    Returns:
+        The session ID as a string if the lock request is successful.
+        None if the request fails or the server does not provide a session ID.
     """
 
     payload: dict[str, Any] = {
@@ -159,8 +202,14 @@ def _send_lock(
 
 
 def _keepalive(session_id: str, server_url: str) -> None:
-    """Keep the session alive on the server until it is gone or a request fails.
-    Return None when the session is no longer active or a request fails.
+    """Keep the session alive on the server by sending a keepalive-request every 10 seconds.
+
+    Parameters:
+        session_id: The ID of the session to keep alive.
+        server_url: The URL of the lock server.
+
+    Returns:
+        None when the session is no longer active or a request fails.
     """
 
     payload = {"session_id": session_id}
@@ -192,8 +241,15 @@ def _keepalive(session_id: str, server_url: str) -> None:
 
 
 def free(session_id: str, server_url: str) -> bool:
-    """Free the specified devices of a session by sending a release request to the server.
-    Return True if the session was successfully released, False otherwise.
+    """Free the devices of a session by sending a release request to the server.
+
+    Parameters:
+        session_id: The ID of the session to free.
+        server_url: The URL of the lock server.
+
+    Returns:
+        True if the session was successfully released,
+        False otherwise.
     """
 
     payload = {"session_id": session_id}
