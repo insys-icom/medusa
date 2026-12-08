@@ -18,8 +18,18 @@ class DepManagerError(RuntimeError):
 
 
 class DepManager(ABC):
+    """Abstract base class for dependency managers.
+
+    A dependency manager locks die devices a suite depends on before it
+    runs and releases them afterwards.
+    """
+
     def __init__(self, stage: "Stage") -> None:
-        """Initialize the dependency manager with the given stage."""
+        """Initialize the dependency manager with the given stage.
+
+        Args:
+            stage: Stage whose static and dynamic dependencies will be managed.
+        """
 
         all_deps: set[str] = set(stage.deps_static_cnt).union(
             stage.deps_dynamic_cnt
@@ -28,28 +38,61 @@ class DepManager(ABC):
 
     @abstractmethod
     def try_lock(self, suite: "Suite") -> bool:
-        """Attempt to lock dependencies required for the given suite."""
+        """Attempt to lock dependencies for the given suite.
+
+        Args:
+            suite: Suite for which dependencies should be locked.
+
+        Returns:
+            True if dependencies were successfully locked.
+            False otherwise.
+        """
 
     @abstractmethod
     def free(self, suite: "Suite", devices: set[str] | None = None) -> None:
-        """Release the dependencies assigned to a suite."""
+        """Release the dependencies assigned to a suite.
+        Args:
+            suite:   Suite whose dependencies should be released.
+            devices: Specific dependencies to release.
+                     If None, all assigned dependencies are released.
+        """
 
     def keepalive(self) -> None:
-        """Keep active dependency locks alive if required."""
+        """Keep active dependency locks alive if required.
+
+        The default implementation does nothing. Subclasses whose locks can
+        expire (server-based locks) should override this method.
+        """
 
 
-# Local Dependency Manager for automatic medusa runs
 class LocalDepManager(DepManager):
+    """Local dependency manager for automatic medusa runs."""
+
     def __init__(self, stage: "Stage") -> None:
-        """Initialize the local dependency manager with the given stage."""
+        """Initialize the local dependency manager with the given stage.
+
+        Args:
+            stage: Stage whose static and dynamic dependencies will be managed.
+
+        Attributes:
+            available: Set of currently available dependencies.
+            in_use:    Set of dependencies currently in use.
+        """
 
         super().__init__(stage)
         self.available = set(self.all)
         self.in_use: set[str] = set()
 
     def try_lock(self, suite: "Suite") -> bool:
-        """Attempt to lock dependencies for the given suite. Returns True on
-        success or False if not all necessary dependencies were available."""
+        """Attempt to lock dependencies for the given suite.
+
+        Args:
+            suite: Suite for which dependencies should be locked.
+
+        Returns:
+            True if dependencies were successfully locked.
+            False otherwise.
+        """
 
         if not suite.deps_static.issubset(self.available):
             return False
@@ -90,7 +133,13 @@ class LocalDepManager(DepManager):
         suite: "Suite",
         devices: set[str] | None = None,
     ) -> None:
-        """Release all or selected dependencies assigned of a suite."""
+        """Release all or selected dependencies assigned of a suite.
+
+        Args:
+            suite:   Suite whose dependencies should be released.
+            devices: Specific dependencies to release.
+                     If None, all assigned dependencies are released.
+        """
 
         deps_assigned = suite.deps if devices is None else devices
 
@@ -101,10 +150,22 @@ class LocalDepManager(DepManager):
         self.in_use.difference_update(deps_assigned)
 
 
-# Dependency Manager over a server
 class ServerDepManager(DepManager):
+    """Dependency manager that delegates locking to a lock server.
+
+    Attributes:
+        active_sessions: Maps each suite to its server session ID and locked devices.
+        _state_lock:     Threading lock to protect access to shared state.
+        server_url:      Base URL of the lock server.
+    """
+
     def __init__(self, stage: "Stage", server_url: str) -> None:
-        """Initialize the server dependency manager with the given stage and server URL."""
+        """Initialize the server dependency manager with the given stage and server URL.
+
+        Args:
+            stage:      The stage associated with this dependency manager.
+            server_url: The URL of the server managing dependencies.
+        """
 
         super().__init__(stage)
         self.active_sessions: dict[Suite, tuple[str, set[str]]] = {}
@@ -113,7 +174,19 @@ class ServerDepManager(DepManager):
 
     def try_lock(self, suite: "Suite") -> bool:
         """Ask server to lock & assign the suite's dependencies.
-        Returns true if the lock was successfully acquired and False otherwise.
+
+        Dynamic dependencies of the suite are set to the devices assigned by the server.
+
+        Args:
+            suite: Suite for which dependencies should be locked.
+
+        Returns:
+            True if the lock was successfully acquired.
+            False otherwise.
+
+        Raises:
+            DepManagerError: If the server is unreachable, the session no longer exists
+                             or the server answers with an unexpected status code.
         """
 
         # 1. Get the existing session, if the suite already has one
@@ -171,7 +244,12 @@ class ServerDepManager(DepManager):
         suite: "Suite",
         devices: set[str] | None = None,
     ) -> None:
-        """Release all or selected dependencies of a suite."""
+        """Release all or selected dependencies of a suite.
+
+        Args:
+            suite:   Suite for which dependencies should be released.
+            devices: Specific devices to release. If None, release all.
+        """
 
         session_id, session_devices = self._get_session_data(suite)
 
@@ -231,7 +309,15 @@ class ServerDepManager(DepManager):
             self._send_keepalive_request(session_id)
 
     def _get_session_data(self, suite: "Suite") -> tuple[str | None, set[str]]:
-        """Get the existing session_id and its assigned devices and return it as a tuple."""
+        """Get the existing session_id and its assigned devices.
+
+        Args:
+            suite: Suite for which to get session data.
+
+        Returns:
+            A tuple containing the session_id (or None if no session exists)
+            and a set of assigned devices.
+        """
 
         with self._state_lock:
             session_data = self.active_sessions.get(suite)
@@ -244,7 +330,15 @@ class ServerDepManager(DepManager):
     def _build_lock_payload(
         self, suite: "Suite", session_id: str | None
     ) -> dict[str, Any]:
-        """Build the payload for a server lock request and return it."""
+        """Build the payload for a server lock request.
+
+        Args:
+            suite: Suite for which to build the lock payload.
+            session_id: Existing session ID, if any.
+
+        Returns:
+            A dictionary representing the lock request payload.
+        """
 
         payload: dict[str, Any] = {
             "deps_static": sorted(suite.deps_static),
@@ -265,7 +359,16 @@ class ServerDepManager(DepManager):
         devices_to_free: set[str],
         close_session: bool,
     ) -> dict[str, Any]:
-        """Build the payload for a server free request and return it."""
+        """Build the payload for a server free request and return it.
+
+        Args:
+            session_id:      ID of the session to free devices from.
+            devices_to_free: Set of device names to free.
+            close_session:   Whether to close the entire session.
+
+        Returns:
+            A dictionary representing the free request payload.
+        """
 
         payload: dict[str, Any] = {"session_id": session_id}
 
@@ -278,8 +381,16 @@ class ServerDepManager(DepManager):
         self, payload: dict[str, Any], session_id: str | None
     ) -> requests.Response | None:
         """Send a lock request and handle unsuccessful HTTP responses.
-        Return the response if successful, None otherwise.
-        Raise DepManagerError if request fails unexpectedly.
+
+        Args:
+            payload:    The lock request payload to send.
+            session_id: Existing session ID, if any.
+
+        Returns:
+            The response if successful, None otherwise.
+
+        Raises:
+            DepManagerError: If the request fails unexpectedly.
         """
 
         try:
@@ -312,8 +423,13 @@ class ServerDepManager(DepManager):
     def _send_free_request(
         self, payload: dict[str, Any]
     ) -> requests.Response | None:
-        """Send free request to the lock server.
-        Return the response if successful, None otherwise.
+        """Send free request to the server.
+
+        Args:
+            payload: The free request payload to send.
+
+        Returns:
+            The response if successful, None otherwise.
         """
 
         try:
@@ -334,7 +450,12 @@ class ServerDepManager(DepManager):
 
     def _send_keepalive_request(self, session_id: str) -> bool:
         """Send a keepalive request for one session.
-        Return True if successful, False otherwise.
+
+        Args:
+            session_id: The ID of the session to keep alive.
+
+        Returns:
+            True if successful, False otherwise.
         """
 
         payload = {"session_id": session_id}
@@ -369,7 +490,16 @@ class ServerDepManager(DepManager):
         self, response: requests.Response, session_id: str | None
     ) -> tuple[dict[str, Any], str] | None:
         """Extract and validate the session_id from the lock confirmation.
-        Return a tuple of the response data and the session_id if valid, None otherwise.
+
+        Args:
+            response:   The HTTP response from the server.
+            session_id: The existing session ID, if any.
+
+        Returns:
+            A tuple of the response data and the session_id if valid, None otherwise.
+
+        Raises:
+            ValueError: If the response contains invalid data.
         """
 
         try:
@@ -400,7 +530,14 @@ class ServerDepManager(DepManager):
         self, assigned_dynamic: dict[str, Any], suite: "Suite"
     ) -> None:
         """Validate the servers dynamic dependency assignments.
-        Raise a ValueError if the assignments are invalid.
+
+        Args:
+            assigned_dynamic: The dynamic dependency assignments from the server.
+            suite:            The test suite containing the expected dynamic
+                              dependencies.
+
+        Raises:
+            ValueError: If the assignments are invalid.
         """
 
         # Ensure that the server assigned every requested dynamic dependency
@@ -432,8 +569,17 @@ class ServerDepManager(DepManager):
         existing_devices: set[str],
     ) -> tuple[dict[str, str], set[str]]:
         """Validate the servers lock confirmation.
-        Raise a ValueError if the confirmation is invalid.
-        Return a tuple containing the assigned dynamic dependencies and the concrete devices.
+
+        Args:
+            data:             The lock confirmation data from the server.
+            suite:            The test suite containing the expected dependencies.
+            existing_devices: The set of devices already locked in the session.
+
+        Returns:
+            A tuple containing the assigned dynamic dependencies and the concrete devices.
+
+        Raises:
+            ValueError: If the confirmation is invalid.
         """
 
         if data.get("status") != "locked":
@@ -475,7 +621,11 @@ class ServerDepManager(DepManager):
         return assigned_dynamic, concrete_devices
 
     def _release_invalid_session(self, session_id: str) -> None:
-        """Release a newly created session after an invalid confirmation."""
+        """Release a session after an invalid confirmation.
+
+        Args:
+            session_id: The ID of the session to release.
+        """
 
         payload = self._build_free_payload(
             session_id, set(), close_session=True
@@ -488,7 +638,17 @@ class ServerDepManager(DepManager):
         session_devices: set[str],
         devices: set[str] | None,
     ) -> set[str] | None:
-        """Determine which devices can be released."""
+        """Determine which devices can be released.
+
+        Args:
+            session_id:      The ID of the session.
+            session_devices: The set of devices currently held by the session.
+            devices:         The set of devices requested to be released,
+                             or None to release all.
+
+        Returns:
+            The set of devices that can be released, or None if no devices can be released.
+        """
 
         if devices is None:
             return set(session_devices)
@@ -515,7 +675,15 @@ class ServerDepManager(DepManager):
         devices_to_free: set[str],
         close_session: bool,
     ) -> None:
-        """Update local session bookkeeping after freeing devices."""
+        """Update local session bookkeeping after freeing devices.
+
+        Args:
+            suite:           The suite associated with the session.
+            session_id:      The ID of the session.
+            session_devices: The set of devices currently held by the session.
+            devices_to_free: The set of devices to be released.
+            close_session:   Whether to close the session after releasing devices.
+        """
 
         remaining_devices = session_devices - devices_to_free
 
@@ -538,8 +706,14 @@ class ServerDepManager(DepManager):
 
 def get_dep_manager(stage: "Stage", settings: "Settings") -> DepManager:
     """Create the appropriate dependency manager based on the settings.
-    Return a ServerDepManager if a server URL is specified in the settings,
-    otherwise return a LocalDepManager.
+
+    Args:
+        stage:    The stage for which to create the dependency manager.
+        settings: The settings containing configuration for the dependency manager.
+
+    Returns:
+        A ServerDepManager if a server URL is specified in the settings,
+        otherwise a LocalDepManager.
     """
 
     if settings.server_url:
