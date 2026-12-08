@@ -13,10 +13,11 @@ from .utils import LOGGER
 class Session:
     """Represents a lock session for a set of devices.
 
-    uuid is a string representing the session ID.
-    devices is the set of locked devices.
-    since is the timestamp when the session was created.
-    last_alive is the timestamp of the last keepalive.
+    Attributes:
+        uuid:       The unique identifier for the session.
+        devices:    The set of locked devices.
+        since:      The timestamp when the session was created.
+        last_alive: The timestamp of the last keepalive.
     """
 
     uuid: str
@@ -26,7 +27,14 @@ class Session:
 
     @classmethod
     def _create_session(cls, devices: set[str]) -> "Session":
-        """Create a new session"""
+        """Create a new session.
+
+        Args:
+            devices: The set of devices to lock in the session.
+
+        Returns:
+            A new Session instance locking the specified devices.
+        """
 
         now = datetime.now(UTC)
 
@@ -39,19 +47,29 @@ class Session:
 
 
 class DepLockManager:
-    def __init__(self):
-        """Initialize session and device lock management.
+    """Manages lock sessions and device locks on the server.
 
-        server_mutex protects concurrent access to the session and lock state.
-        sessions maps session IDs to active sessions.
-        active_locks maps device IDs to their owning session IDs.
-        """
+    Attributes:
+        server_mutex: An asyncio lock to protect concurrent access to session and lock state.
+        sessions:     A dictionary mapping session IDs to active Session instances.
+        active_locks: A dictionary mapping device IDs to their owning session IDs.
+    """
+    def __init__(self):
+        """Initialize a dependency lock manager instance."""
+
         self.server_mutex = asyncio.Lock()
         self.sessions: dict[str, Session] = {}
         self.active_locks: dict[str, str] = {}
 
     def _get_expired_sessions(self, timeout_seconds: int) -> list[Session]:
-        """Returns a list of sessions whose keepalive timeout has expired."""
+        """Get sessions whose keepalive timeout has expired.
+
+        Args:
+            timeout_seconds: The keepalive timeout in seconds.
+
+        Returns:
+            A list of expired Session instances.
+        """
 
         current_time = datetime.now(UTC)
 
@@ -63,7 +81,11 @@ class DepLockManager:
         ]
 
     def _reclaim_session(self, session: Session) -> None:
-        """Release all devices and remove an expired session."""
+        """Release all devices and remove an expired session.
+
+        Args:
+            session: The session to be reclaimed.
+        """
 
         released_devices = sorted(session.devices)
 
@@ -75,7 +97,11 @@ class DepLockManager:
         )
 
     def _check_and_reclaim_expired_locks(self, timeout_seconds=30):
-        """Cleanup expired sessions and their locks."""
+        """Cleanup expired sessions and their locks.
+
+        Args:
+            timeout_seconds: The keepalive timeout in seconds.
+        """
 
         expired_sessions = self._get_expired_sessions(timeout_seconds)
 
@@ -85,7 +111,15 @@ class DepLockManager:
     def _release_devices(
         self, session: Session, devices: set[str]
     ) -> list[str]:
-        """Release selected devices from a session and the active locks."""
+        """Release selected devices from a session and the active locks.
+
+        Args:
+            session: The session from which devices will be released.
+            devices: The set of devices to release.
+
+        Returns:
+            A sorted list of released devices.
+        """
 
         released_devices = sorted(devices)
 
@@ -100,7 +134,15 @@ class DepLockManager:
         session_id: str,
         devices: set[str] | None = None,
     ) -> dict:
-        """Find a session and release all or selected devices."""
+        """Find a session and release all or selected devices.
+
+        Args:
+            session_id: The ID of the session to release devices from.
+            devices:    The set of devices to release, or None to release all.
+
+        Returns:
+            A dictionary with the status and details of the release operation.
+        """
 
         # 1. Find session
         session = self.sessions.get(session_id)
@@ -149,7 +191,18 @@ class DepLockManager:
         static_deps: set[str],
         dynamic_raw: dict[str, set[str]],
     ) -> dict:
-        """Resolve dependencies and create a session if all devices are available."""
+        """Resolve dependencies and create a session if all devices are available.
+
+        Args:
+            session_id:  The ID of the session, or None to create a new session.
+            static_deps: The set of static dependencies to acquire.
+            dynamic_raw: A dictionary mapping dynamic dependency names to sets of
+                         available devices.
+
+        Returns:
+            A dictionary with the status and details of the dependency resolution
+            and session creation.
+        """
 
         LOGGER.debug(
             f"Lock request received: session={session_id} static={sorted(static_deps)}, dynamic={dynamic_raw}"
@@ -228,15 +281,32 @@ class DepLockManager:
 
 
 class LockServer:
+    """Lock server that manages dependency locks and sessions.
+
+    Attributes:
+        pool: The dependency lock manager instance.
+        host: The host address the lock server is bound to.
+        port: The port number the lock server is bound to.
+    """
+
     def __init__(self, host: str = "127.0.0.1", port: int = 8081):
-        """Initialize the lock server with the specified host and port and prepare the dependency lock manager."""
+        """Initialize the lock server with the specified host and port and prepare the dependency lock manager.
+
+        Args:
+            host: The host address to bind the lock server to.
+            port: The port number to bind the lock server to.
+        """
 
         self.pool = DepLockManager()
         self.host = host
         self.port = port
 
     def run(self):
-        """Create and configure the web application and run the lock server."""
+        """Create and configure the web application and run the lock server.
+
+        Returns:
+            The result of running the web application.
+        """
 
         app = web.Application()
 
@@ -255,7 +325,14 @@ class LockServer:
         return web.run_app(app, host=self.host, port=self.port)
 
     async def _handle_lock(self, request):
-        """Function for locking dependencies according to "all or nothing"-principle."""
+        """Function for locking dependencies according to "all or nothing"-principle.
+
+        Args:
+            request: The incoming web request containing lock information.
+
+        Returns:
+            A web response indicating the result of the lock attempt.
+        """
 
         # 1. Payload parsing & validation
         parsed = await self._parse_lock_request(request)
@@ -316,7 +393,14 @@ class LockServer:
         )
 
     async def _handle_alive(self, request):
-        """Update the last_alive timestamp of an existing session."""
+        """Update the last_alive timestamp of an existing session.
+
+        Args:
+            request: The incoming web request containing the session ID.
+
+        Returns:
+            A web response indicating the result of the alive update.
+        """
 
         session_id = await self._parse_alive_request(request)
 
@@ -355,7 +439,15 @@ class LockServer:
         )
 
     async def _handle_free(self, request):
-        """Release all or selected devices belonging to a session."""
+        """Release all or selected devices belonging to a session.
+
+        Args:
+            request: The incoming web request containing the session ID
+                     and devices to release.
+
+        Returns:
+            A web response indicating the result of the release attempt.
+        """
 
         # 1. Payload parsing & validation
         parsed = await self._parse_free_request(request)
@@ -386,7 +478,14 @@ class LockServer:
         return web.json_response(result, status=200)
 
     async def _handle_status(self, request):
-        """Shows all active sessions and their locked devices."""
+        """Shows all active sessions and their locked devices.
+
+        Args:
+            request: The incoming web request for the status dashboard.
+
+        Returns:
+            A web response containing the list of active sessions and their locked devices.
+        """
 
         LOGGER.debug("Global status dashboard request received.")
 
@@ -406,7 +505,14 @@ class LockServer:
         return web.json_response({"sessions": sessions})
 
     async def _parse_lock_request(self, request_data):
-        """Parse and validate a lock request containing static and dynamic dependencies."""
+        """Parse and validate a lock request containing static and dynamic dependencies.
+
+        Args:
+            request_data: The incoming web request containing lock information.
+
+        Returns:
+            A web response indicating the result of the lock request parsing and validation.
+        """
 
         try:
             body = await request_data.json()
@@ -476,7 +582,16 @@ class LockServer:
         static_raw: list[str],
         dynamic_raw: dict[str, list[str]],
     ) -> tuple[set[str], dict[str, set[str]]] | web.Response:
-        """Prepare and validate static and dynamic dependencies."""
+        """Prepare and validate static and dynamic dependencies.
+
+        Args:
+            static_raw:  A list of static dependencies.
+            dynamic_raw: A dictionary mapping dynamic dependency names to their options.
+
+        Returns:
+            A tuple containing the set of static dependencies and a dictionary of
+            dynamic options, or a web response indicating an error if validation fails.
+        """
 
         static_deps = set(static_raw)
 
@@ -505,7 +620,15 @@ class LockServer:
         return static_deps, dynamic_options
 
     async def _parse_alive_request(self, request):
-        """Parse and validate a keepalive request."""
+        """Parse and validate a keepalive request.
+
+        Args:
+            request: The incoming web request for the keepalive.
+
+        Returns:
+            The session_id if valid,
+            or a web response indicating an error if validation fails.
+        """
 
         try:
             body = await request.json()
@@ -539,11 +662,27 @@ class LockServer:
 
     @staticmethod
     def _format_datetime(value: datetime) -> str:
-        """Format a datetime in the local timezone."""
+        """Format a datetime in the local timezone.
+
+        Args:
+            value: The datetime object to format.
+
+        Returns:
+            A string representation of the datetime in the local timezone,
+            without microseconds.
+        """
         return value.replace(microsecond=0).astimezone().isoformat()
 
     async def _parse_free_request(self, request):
-        """Parse and validate a session_id and optional devices from a free request."""
+        """Parse and validate a session_id and optional devices from a free request.
+
+        Args:
+            request: The incoming web request for freeing a session.
+
+        Returns:
+            A tuple containing the session_id and a set of devices if valid,
+            or a web response indicating an error if validation fails.
+        """
 
         try:
             body = await request.json()
@@ -597,7 +736,9 @@ class LockServer:
         return session_id, devices
 
     async def _cleanup_loop(self):
-        """Clean up expired locks every 5 seconds."""
+        """This coroutine runs in a loop, periodically (every 5 seconds)
+        checking for expired locks and reclaiming them.
+        """
 
         while True:
             async with self.pool.server_mutex:
@@ -606,12 +747,20 @@ class LockServer:
             await asyncio.sleep(5)
 
     async def _on_startup(self, app):
-        """Create cleanup-task when the application was started."""
+        """Create cleanup-task when the application was started.
+
+        Args:
+            app: The web application instance.
+        """
 
         app["cleanup_task"] = asyncio.create_task(self._cleanup_loop())
 
     async def _on_cleanup(self, app):
-        """Stop cleanup-task when application ends."""
+        """Stop cleanup-task when application ends.
+
+        Args:
+            app: The web application instance.
+        """
 
         app["cleanup_task"].cancel()
 
@@ -622,7 +771,12 @@ class LockServer:
 
 
 def start_server(host: str = "127.0.0.1", port: str = "8081"):
-    """Global entry point: Start the lock server."""
+    """Global entry point: Start the lock server.
+
+    Args:
+        host: The host address to bind the server to.
+        port: The port number to bind the server to.
+    """
 
     try:
         port_number = int(port)
@@ -642,7 +796,14 @@ from .constants import DEFAULT_SERVER_URL
 
 
 def normalize_server_url(server: str) -> str:
-    """Normalize a server address by adding the scheme and default port."""
+    """Normalize a server address by adding the scheme and default port.
+
+    Args:
+        server: The server address to normalize.
+
+    Returns:
+        The normalized server URL.
+    """
 
     if "://" not in server:
         server = f"http://{server}"
