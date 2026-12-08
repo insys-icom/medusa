@@ -1,3 +1,9 @@
+"""Dependency manager module for Medusa.
+
+This module provides abstract and concrete implementations of dependency managers
+that handle locking and releasing of devices required by test suites.
+"""
+
 import threading
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any

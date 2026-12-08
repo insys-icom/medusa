@@ -1,3 +1,5 @@
+"""Server module for managing device lock sessions."""
+
 import asyncio
 import uuid
 from dataclasses import dataclass, field
@@ -82,7 +84,7 @@ class DepLockManager:
         ]
 
     def _reclaim_session(self, session: Session) -> None:
-        """Release all devices and remove an expired session.
+        """Release all devices of an expired session.
 
         Args:
             session: The session to be reclaimed.
@@ -179,7 +181,6 @@ class DepLockManager:
             f"Released devices {released_devices} from session '{session_id}'."
         )
 
-        # 5. Return
         return {
             "status": "closed" if close_session else "freed",
             "session_id": session_id,
@@ -236,7 +237,7 @@ class DepLockManager:
                 "message": f"Static dependencies are busy: {sorted(busy_static)}",
             }
 
-        # 5. Remove busy devices and static dependencies
+        # 5. Remove busy devices and static dependencies from options
         available_options = {
             name: options - busy_deps - static_deps
             for name, options in dynamic_raw.items()
@@ -272,7 +273,6 @@ class DepLockManager:
         for device in new_deps:
             self.active_locks[device] = session.uuid
 
-        # 11. Return the result
         return {
             "status": "locked",
             "session": session,
@@ -403,14 +403,17 @@ class LockServer:
             A web response indicating the result of the alive update.
         """
 
+        # 1. Payload parsing & validation
         session_id = await self._parse_alive_request(request)
 
         if isinstance(session_id, web.Response):
             return session_id
 
         async with self.pool.server_mutex:
+            # 2. Preventive Cleanup: Prevents orphaned locks from blocking the system
             self.pool._check_and_reclaim_expired_locks()
 
+            # 3. Retrieve the session from the pool
             session = self.pool.sessions.get(session_id)
 
             if session is None:
@@ -423,15 +426,18 @@ class LockServer:
                     status=404,
                 )
 
+            # 4. Update the last_alive timestamp of the session
             session.last_alive = datetime.now(UTC)
             last_alive = session.last_alive
 
+        # 5. Format the last_alive timestamp for logging
         readable_time = self._format_datetime(last_alive)
 
         LOGGER.debug(
             f"Session '{session_id}' updated last_alive to {readable_time}"
         )
 
+        # 6. Return the alive confirmation
         return web.json_response(
             {
                 "status": "alive",
@@ -463,7 +469,6 @@ class LockServer:
             self.pool._check_and_reclaim_expired_locks()
             result = self.pool._release_session(session_id, devices)
 
-        # 3. Return result
         if result["status"] == "error":
             LOGGER.warning(
                 f"Failed to release session '{session_id}': {result.get('message', '')}"

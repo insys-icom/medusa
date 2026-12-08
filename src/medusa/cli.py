@@ -1,3 +1,5 @@
+"""CLI module for interacting with the Medusa lock server."""
+
 import time
 from datetime import datetime
 from typing import Any
@@ -94,7 +96,7 @@ def lock_dependencies(dependencies: list[str], server_url: str) -> None:
 
     Args:
         dependencies: A list of dependencies to lock.
-        server_url: The URL of the lock server.
+        server_url:   The URL of the lock server.
 
     Returns:
         None. The function maintains the lock session until interrupted.
@@ -128,7 +130,7 @@ def _parse_dependencies(
 
     Args:
         dependencies: A list of dependency arguments to parse. Static dependencies
-        are plain strings, while dynamic dependencies are prefixed with "dynamic:".
+                      are plain strings, while dynamic dependencies are prefixed with "dynamic:".
 
     Returns:
         A tuple containing a list of static dependencies and
@@ -155,9 +157,9 @@ def _send_lock(
     """Send lock-request to server.
 
     Args:
-        static_deps: A list of static dependencies to lock.
+        static_deps:  A list of static dependencies to lock.
         dynamic_deps: A dictionary of dynamic dependencies to lock.
-        server_url: The URL of the lock server.
+        server_url:   The URL of the lock server.
 
     Returns:
         The session ID as a string if the lock request is successful.
