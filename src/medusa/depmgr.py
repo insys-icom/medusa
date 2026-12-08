@@ -13,6 +13,10 @@ if TYPE_CHECKING:
     from .suite import Suite
 
 
+class DepManagerError(RuntimeError):
+    """Raised when dependency manager encounters a fatal error."""
+
+
 class DepManager(ABC):
     def __init__(self, stage: "Stage") -> None:
         """Initialize the dependency manager with the given stage."""
@@ -122,9 +126,6 @@ class ServerDepManager(DepManager):
         response = self._send_lock_request(payload, session_id)
 
         if response is None:
-            LOGGER.error(
-                f"Failed to send lock request for suite '{suite.full_name}'"
-            )
             return False
 
         # 4. Extract the session_id from servers lock confirmation
@@ -178,7 +179,7 @@ class ServerDepManager(DepManager):
             LOGGER.warning(
                 f"No active sessions found for '{suite.full_name}'."
             )
-            return None
+            return
 
         devices_to_free = self._get_devices_to_free(
             session_id, session_devices, devices
@@ -186,7 +187,7 @@ class ServerDepManager(DepManager):
 
         if devices_to_free is None:
             LOGGER.debug(f"No devices to release for session '{session_id}'.")
-            return None
+            return
 
         # Close the session if no devices remain after freeing
         remaining_devices = session_devices - devices_to_free
@@ -199,7 +200,7 @@ class ServerDepManager(DepManager):
         response = self._send_free_request(payload)
 
         if response is None:
-            return None
+            return
 
         # If the session no longer exists on the server
         # consider all locally tracked devices released
@@ -278,42 +279,33 @@ class ServerDepManager(DepManager):
     ) -> requests.Response | None:
         """Send a lock request and handle unsuccessful HTTP responses.
         Return the response if successful, None otherwise.
+        Raise DepManagerError if request fails unexpectedly.
         """
 
         try:
             response = requests.post(
                 f"{self.server_url}/lock", json=payload, timeout=5
             )
-            LOGGER.debug(
-                f"HTTP response received: {response.status_code}"
-            )
+            LOGGER.debug(f"HTTP response received: {response.status_code}")
         except requests.RequestException as exc:
-            LOGGER.error(f"Lock request failed: {exc}")
-            return None
+            raise DepManagerError(f"Lock request failed: {exc}") from exc
 
         # Server immediately rejects request if the required dependencies are unavailable
         if response.status_code == 409:
-            LOGGER.debug(
-                "Lock request rejected: dependencies unavailable."
-            )
+            LOGGER.debug("Lock request rejected: dependencies unavailable.")
             return None
 
-        # TODO(SHO): In diesem Fall und dem darunter sollte nicht nur None zurückgegeben
-        # werden sondern wirklich abgebrochen werden, weil es nicht mehr gut gehen kann.
-        # Es sollte nicht mehr versucht werden, neue suites zu starten (wie wenn man ein
-        # mal ctrl+c drückt). Hier ist ERROR als log level angemessen.
+        # The existing session no longer exists on the server
         if response.status_code == 404 and session_id is not None:
-            LOGGER.error(
+            raise DepManagerError(
                 f"Session '{session_id}' no longer exists on the server."
             )
-            return None
 
         # Handle unexpected HTTP responses
         if response.status_code != 200:
-            LOGGER.error(
+            raise DepManagerError(
                 f"Lock request failed: {response.status_code} {response.text}"
             )
-            return None
 
         return response
 
@@ -369,9 +361,7 @@ class ServerDepManager(DepManager):
             )
             return False
 
-        LOGGER.debug(
-            f"Keepalive request sent for session '{session_id}'."
-        )
+        LOGGER.debug(f"Keepalive request sent for session '{session_id}'.")
 
         return True
 
@@ -506,9 +496,7 @@ class ServerDepManager(DepManager):
         devices_to_free = set(devices)
 
         if not devices_to_free:
-            LOGGER.debug(
-                f"No devices to release for session '{session_id}'."
-            )
+            LOGGER.debug(f"No devices to release for session '{session_id}'.")
             return None
 
         if not devices_to_free.issubset(session_devices):
@@ -546,6 +534,7 @@ class ServerDepManager(DepManager):
                 f"Released {sorted(devices_to_free)} from session '{session_id}'."
                 f"Remaining devicces: {sorted(remaining_devices)}."
             )
+
 
 def get_dep_manager(stage: "Stage", settings: "Settings") -> DepManager:
     """Create the appropriate dependency manager based on the settings.

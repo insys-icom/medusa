@@ -22,7 +22,7 @@ HELP = f"""Medusa: Run Robot Framework suites with depdendency-aware paralleliza
 Usage:
   medusa run [-v] [-d OUTPUTDIR] [-f FILTER]... [-t TIMEOUT] [-S SERVER] [--] ROBOTARGS...
   medusa stats [-v] [-f FILTER]... [-s SELECTION] [--] ROBOTARGS...
-  medusa server [-v] [[HOST] PORT]
+  medusa server [-v] [HOST] [PORT]
   medusa lock [-v] [-S SERVER] DEVICES...
   medusa free [-v] [-S SERVER] UUID
   medusa status [-v] [-S SERVER]
@@ -160,7 +160,7 @@ HELP_SERVER = """Server:
 
     # Connect clients to a specific server
     medusa run -S 127.0.0.1:8081 tests/robot/test.robot
-    medusa lock -S 127.0.0.1:8081 device1 device2
+    medusa lock -S 127.0.0.1:8081 option1 dynamic:NAME=OPTION2,OPTION3
     medusa free -S 127.0.0.1:8081 123e4567-e89b-12d3-a456-426614174000
     medusa status -S 127.0.0.1:8081
 
@@ -230,15 +230,18 @@ def main() -> None:
         elif arguments["server"]:
             from .server import start_server
 
-            host = arguments["HOST"] or "127.0.0.1"
-            port = arguments["PORT"] or (
-                arguments["HOST"]
-                if arguments["HOST"] and arguments["HOST"].isdigit()
-                else "8081"
-            )
+            host = "127.0.0.1"
+            port = arguments["PORT"] or "8081"
 
-            if arguments["HOST"] and not arguments["PORT"]:
-                host = "127.0.0.1"
+            if arguments["HOST"]:
+                if arguments["PORT"]:
+                    host = arguments["HOST"]
+                elif arguments["HOST"].isdigit():
+                    port = arguments["HOST"]
+                elif ":" in arguments["HOST"]:
+                    host, port = arguments["HOST"].split(":", 1)
+                else:
+                    host = arguments["HOST"]
 
             start_server(host, port)
         else:
@@ -272,6 +275,7 @@ def main() -> None:
 
 
 def run(settings: "Settings"):
+    from .depmgr import DepManagerError
     from .robot import fetch_robot_data, merge_results
     from .runner import Runner
     from .visual import write_visualization
@@ -288,7 +292,10 @@ def run(settings: "Settings"):
 
     add_file_logger(settings)
 
-    Runner.run(settings, data)
+    try:
+        Runner.run(settings, data)
+    except DepManagerError as exc:
+        raise DepManagerError(str(exc)) from exc
 
     write_visualization(settings, data)
     merge_results(settings.outputdir)

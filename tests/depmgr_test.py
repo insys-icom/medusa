@@ -6,7 +6,12 @@ import pytest
 import requests
 
 from medusa.data import Stage
-from medusa.depmgr import LocalDepManager, ServerDepManager, get_dep_manager
+from medusa.depmgr import (
+    DepManagerError,
+    LocalDepManager,
+    ServerDepManager,
+    get_dep_manager,
+)
 from medusa.settings import Settings
 from medusa.suite import DynDep, Suite
 
@@ -694,18 +699,18 @@ def test_server_depmgr_send_lock_request_success(
 
 
 @pytest.mark.parametrize(
-    ("result", "session_id", "log"),
+    ("result", "session_id", "error"),
     [
         pytest.param(
             FakeResponse(409),
             None,
-            "dependencies unavailable",
+            None,
             id="dependencies_unavailable",
         ),
         pytest.param(
             FakeResponse(404),
             SESSION_ID,
-            f"Session '{SESSION_ID}' no longer exists",
+            f"Session '{SESSION_ID}' no longer exists on the server.",
             id="session_not_found",
         ),
         pytest.param(
@@ -734,18 +739,20 @@ def test_server_depmgr_send_lock_request_failure(
     caplog: pytest.LogCaptureFixture,
     result,
     session_id,
-    log,
+    error,
 ) -> None:
     # Arrange
     fake_post(result)
     caplog.set_level("DEBUG")
 
-    # Act
-    response = server_depmgr._send_lock_request({}, session_id)
-
-    # Assert
-    assert response is None
-    assert log in caplog.text
+    # Act & Assert
+    if error is None:
+        response = server_depmgr._send_lock_request({}, session_id)
+        assert response is None
+    else:
+        with pytest.raises(DepManagerError) as exc_info:
+            server_depmgr._send_lock_request({}, session_id)
+        assert str(exc_info.value) == error
 
 
 # Tests for _send_free_request()
@@ -881,9 +888,7 @@ def test_server_depmgr_try_lock_success(
 @pytest.mark.parametrize(
     ("response", "extracted", "log"),
     [
-        pytest.param(
-            None, None, "Failed to send lock request", id="request_failed"
-        ),
+        pytest.param(None, None, None, id="dependencies_unavailable"),
         pytest.param(
             FakeResponse(200),
             None,
@@ -914,6 +919,7 @@ def test_server_depmgr_try_lock_request_failure(
         assert log in caplog.text
     else:
         assert caplog.text == ""
+
 
 @pytest.mark.parametrize(
     ("session", "expected_released"),
