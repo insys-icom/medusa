@@ -26,8 +26,12 @@ class DepManagerError(RuntimeError):
 class DepManager(ABC):
     """Abstract base class for dependency managers.
 
-    A dependency manager locks die devices a suite depends on before it
+    A dependency manager locks devices a suite depends on before it
     runs and releases them afterwards.
+
+    Attributes:
+        all: Set of all dependencies (static and dynamic) of the stage
+             managed by this dependency manager.
     """
 
     def __init__(self, stage: "Stage") -> None:
@@ -46,6 +50,9 @@ class DepManager(ABC):
     def try_lock(self, suite: "Suite") -> bool:
         """Attempt to lock dependencies for the given suite.
 
+        On success, unresolved dynamic dependencies of the suite are assigned
+        a concrete device.
+
         Args:
             suite: Suite for which dependencies should be locked.
 
@@ -56,7 +63,8 @@ class DepManager(ABC):
 
     @abstractmethod
     def free(self, suite: "Suite", devices: set[str] | None = None) -> None:
-        """Release the dependencies assigned to a suite.
+        """Release the dependencies locked for a suite.
+
         Args:
             suite:   Suite whose dependencies should be released.
             devices: Specific dependencies to release.
@@ -64,7 +72,7 @@ class DepManager(ABC):
         """
 
     def keepalive(self) -> None:
-        """Keep active dependency locks alive if required.
+        """Keep active dependency locks alive.
 
         The default implementation does nothing. Subclasses whose locks can
         expire (server-based locks) should override this method.
@@ -72,17 +80,24 @@ class DepManager(ABC):
 
 
 class LocalDepManager(DepManager):
-    """Local dependency manager for automatic medusa runs."""
+    """Local dependency manager for automatic medusa runs.
+
+    Manages dependencies locally without requiring a server.
+
+    This implementation keeps track of available and in-use dependencies
+    within the local process.
+
+    Attributes:
+        all:       Set of all dependencies (static and dynamic) used by the stage.
+        available: Set of currently available dependencies.
+        in_use:    Set of dependencies currently in use.
+    """
 
     def __init__(self, stage: "Stage") -> None:
         """Initialize the local dependency manager with the given stage.
 
         Args:
             stage: Stage whose static and dynamic dependencies will be managed.
-
-        Attributes:
-            available: Set of currently available dependencies.
-            in_use:    Set of dependencies currently in use.
         """
 
         super().__init__(stage)
@@ -159,7 +174,11 @@ class LocalDepManager(DepManager):
 class ServerDepManager(DepManager):
     """Dependency manager that delegates locking to a lock server.
 
+    This dependency manager communicates with a lock server to acquire and release
+    dependencies required by test suites.
+
     Attributes:
+        all:             Set of all dependencies (static and dynamic) used by the stage.
         active_sessions: Maps each suite to its server session ID and locked devices.
         _state_lock:     Threading lock to protect access to shared state.
         server_url:      Base URL of the lock server.
