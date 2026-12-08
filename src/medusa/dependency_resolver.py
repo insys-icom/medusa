@@ -27,6 +27,17 @@ def resolve_dynamic_dependencies(
     option_owner: dict[str, str] = {}
 
     def try_assign(dep_name: str, seen: set[str]) -> bool:
+        """Attempt to assign a device to the given dependency.
+
+        Args:
+            dep_name: The name of the dependency to assign a device to.
+            seen:     A set of devices that have already been considered in
+                      this assignment attempt.
+
+        Returns:
+            True if a device could be successfully assigned to the dependency.
+            False otherwise.
+        """
         # Try each possible device in a deterministic order
         for option in sorted(dynamic_dependencies[dep_name]):
             # Do not examine the same device twice during one assignment attempt
