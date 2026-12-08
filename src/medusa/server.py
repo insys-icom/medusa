@@ -54,6 +54,7 @@ class DepLockManager:
         sessions:     A dictionary mapping session IDs to active Session instances.
         active_locks: A dictionary mapping device IDs to their owning session IDs.
     """
+
     def __init__(self):
         """Initialize a dependency lock manager instance."""
 
