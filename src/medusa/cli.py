@@ -57,10 +57,10 @@ def _print_status(data: dict) -> None:
         return
 
     print(
-        "============================== ACTIVE LOCKS =============================="
+        "====================================== ACTIVE LOCKS ======================================="
     )
-    print(f"{'SESSION':<38} {'DEVICES':<10} {'SINCE':<12} {'LAST ALIVE'}")
-    print("=" * 74)
+    print(f"{'SESSION':<38} {'DEVICES':<30} {'SINCE':<10} {'LAST ALIVE'}")
+    print("=" * 91)
 
     for session in sessions:
         session_id = session["session_id"]
@@ -71,12 +71,12 @@ def _print_status(data: dict) -> None:
         for index, device in enumerate(devices):
             if index == 0:
                 print(
-                    f"{session_id:<38} {device:<10} {since:<12} {last_alive}"
+                    f"{session_id:<38} {device:<30} {since:<10} {last_alive}"
                 )
             else:
-                print(f"{'':<38} {device:<10} {'':<12} {'':<12}")
+                print(f"{'':<38} {device:<30} {'':<10} {'':<10}")
 
-        print("-" * 74)
+        print("-" * 91)
 
 
 def _format_datetime(value: str) -> str:

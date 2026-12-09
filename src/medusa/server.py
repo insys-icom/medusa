@@ -177,7 +177,7 @@ class DepLockManager:
         if close_session:
             del self.sessions[session_id]
 
-        LOGGER.debug(
+        LOGGER.info(
             f"Released devices {released_devices} from session '{session_id}'."
         )
 
@@ -364,7 +364,7 @@ class LockServer:
 
         # 5. Unavailable: Return immediately without acquiring any locks
         if lock_data["status"] == "unavailable":
-            LOGGER.warning(
+            LOGGER.debug(
                 "Some Dependencies from lock-request are unavailable."
             )
             return web.json_response(lock_data, status=409)
