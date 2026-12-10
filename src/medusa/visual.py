@@ -66,6 +66,8 @@ def _create_plot(
     suites: "list[Suite]",
     stage_starts: "list[tuple[datetime, str]]",
 ) -> None:
+    import matplotlib
+    matplotlib.use("svg")
     import matplotlib.pyplot as plt
     from matplotlib.dates import (
         MICROSECONDLY,

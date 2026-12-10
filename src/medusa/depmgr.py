@@ -259,7 +259,7 @@ class ServerDepManager(DepManager):
         with self._state_lock:
             self.active_sessions[suite] = (session_id, concrete_devices)
 
-        LOGGER.info(
+        LOGGER.debug(
             f"Locked {sorted(concrete_devices)} for session '{session_id}'."
         )
         return True
@@ -716,16 +716,16 @@ class ServerDepManager(DepManager):
             with self._state_lock:
                 self.active_sessions.pop(suite, None)
 
-            LOGGER.info(
+            LOGGER.debug(
                 f"Released {sorted(devices_to_free)} and finished session '{session_id}'."
             )
         else:
             with self._state_lock:
                 self.active_sessions[suite] = (session_id, remaining_devices)
 
-            LOGGER.info(
+            LOGGER.debug(
                 f"Released {sorted(devices_to_free)} from session '{session_id}'."
-                f"Remaining devicces: {sorted(remaining_devices)}."
+                f"Remaining devices: {sorted(remaining_devices)}."
             )
 
 
