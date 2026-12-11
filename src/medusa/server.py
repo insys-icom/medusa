@@ -178,7 +178,7 @@ class DepLockManager:
             del self.sessions[session_id]
 
         LOGGER.info(
-            f"Released devices {released_devices} from session '{session_id}'."
+            f"Released devices {released_devices}. (Session: {session_id})"
         )
 
         return {
