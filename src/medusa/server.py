@@ -96,7 +96,7 @@ class DepLockManager:
             self.active_locks.pop(device, None)
 
         LOGGER.debug(
-            f"Released locks of session '{session.uuid}': {released_devices}."
+            f"Released locks: {released_devices}. (Session: {session.uuid})"
         )
 
     def _check_and_reclaim_expired_locks(self, timeout_seconds=30):
@@ -207,7 +207,7 @@ class DepLockManager:
         """
 
         LOGGER.debug(
-            f"Lock request received: session={session_id} static={sorted(static_deps)}, dynamic={dynamic_raw}"
+            f"Lock request received: session={session_id}, static={sorted(static_deps)}, dynamic={dynamic_raw}"
         )
         session = None
 
@@ -434,7 +434,7 @@ class LockServer:
         readable_time = self._format_datetime(last_alive)
 
         LOGGER.debug(
-            f"Session '{session_id}' updated last_alive to {readable_time}"
+            f"Updated last_alive to {readable_time}. (Session: {session_id})"
         )
 
         # 6. Return the alive confirmation
