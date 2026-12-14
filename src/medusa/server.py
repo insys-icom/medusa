@@ -57,7 +57,7 @@ class DepLockManager:
         active_locks: A dictionary mapping device IDs to their owning session IDs.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize a dependency lock manager instance."""
 
         self.server_mutex = asyncio.Lock()
@@ -323,7 +323,17 @@ class LockServer:
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
 
-        return web.run_app(app, host=self.host, port=self.port)
+        # For the host :: we want to listen on IPv6 AND IPv4 but aiohttp
+        # disables listening on IPv4 for this address. To work around this, we
+        # use a socket and bind it manually, then pass it to aiohttp.
+        if self.host == "::":
+            import socket
+
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            sock.bind((self.host, self.port))
+            return web.run_app(app, sock=sock)
+        else:
+            return web.run_app(app, host=self.host, port=self.port)
 
     async def _handle_lock(self, request):
         """Function for locking dependencies according to "all or nothing"-principle.
