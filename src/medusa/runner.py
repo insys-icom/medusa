@@ -6,14 +6,16 @@ import os
 import signal
 import sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from medusa.depmgr import DepManagerError, get_dep_manager
 
 from .robot import run_suite
 from .suite import Result, Status
 from .utils import LOGGER, Timer
 
 if TYPE_CHECKING:
-    from typing import Any, Self
+    from typing import Self
 
     from .data import Data, Stage
     from .settings import Settings
@@ -52,39 +54,6 @@ class _SignalMonitor:
 
 
 SIGNAL_MONITOR = _SignalMonitor()
-
-
-class DepManager:
-    def __init__(self, stage: "Stage"):
-        all_deps: set[str] = set(stage.deps_static_cnt).union(
-            stage.deps_dynamic_cnt
-        )
-        self.all = frozenset(all_deps)
-        self.available = set(all_deps)
-        self.in_use: set[str] = set()
-
-    def try_lock(self, suite: "Suite") -> bool:
-        """Attempt to lock dependencies for the given suite. Returns True on
-        success or False if not all necessary dependencies were available."""
-        deps_assigned = suite.try_assign_deps(self.available)
-        if deps_assigned is None:
-            return False
-
-        assert deps_assigned.issubset(self.all)
-        assert deps_assigned.issubset(self.available), (
-            f"assigned={deps_assigned}, available={self.available}, all={self.all}"
-        )
-        self.available.difference_update(deps_assigned)
-        self.in_use.update(deps_assigned)
-        return True
-
-    def free(self, suite: "Suite"):
-        deps_assigned = suite.deps
-        assert deps_assigned.issubset(self.all)
-        assert deps_assigned.issubset(self.in_use)
-
-        self.available.update(deps_assigned)
-        self.in_use.difference_update(deps_assigned)
 
 
 @dataclass
@@ -221,8 +190,7 @@ class ProcessManager:
 class Runner:
     def __init__(self, settings: "Settings", stage: "Stage"):
         self.stage = stage
-
-        self.depmgr = DepManager(stage)
+        self.depmgr = get_dep_manager(stage, settings)
         self.procmgr = ProcessManager(settings)
 
         if sys.stdout.isatty() and settings.log_level == logging.WARNING:
@@ -235,19 +203,24 @@ class Runner:
         t = Timer("execution")
         t.timer_start()
 
-        for name, stage in sorted(data.stages.items(), key=lambda tup: tup[0]):
-            runner = cls(settings, stage)
+        try:
+            for name, stage in sorted(
+                data.stages.items(), key=lambda tup: tup[0]
+            ):
+                runner = cls(settings, stage)
 
-            with SIGNAL_MONITOR:
-                stage.timer_start()
-                runner.run_stage()
-                runner.retry_failed()
-                stage.timer_end()
+                with SIGNAL_MONITOR:
+                    stage.timer_start()
+                    try:
+                        runner.run_stage()
+                        runner.retry_failed()
+                    finally:
+                        stage.timer_end()
 
-            if SIGNAL_MONITOR.signal_count > 0:
-                break  # We got a SIGINT or SIGTERM, don't start more stages
-
-        t.timer_end()
+                if SIGNAL_MONITOR.signal_count > 0:
+                    break  # We got a SIGINT or SIGTERM, don't start more stages
+        finally:
+            t.timer_end()
 
     def retry_failed(self):
         retry_suites = [
@@ -268,6 +241,7 @@ class Runner:
 
     def run_stage(self, *, retry: bool = False):
         interrupted = False
+        fatal_error: DepManagerError | None = None
         self.print_status()
 
         while (self.stage.pending and not interrupted) or self.procmgr.running:
@@ -281,6 +255,7 @@ class Runner:
 
             # Process finished suites
             for suite in self.procmgr.get_finished_suites(retry=retry):
+                # Release all devices, but keep the session alive
                 self.depmgr.free(suite)
                 change_happened = True
 
@@ -291,12 +266,24 @@ class Runner:
                 )
 
                 for suite in pending:
-                    if self.depmgr.try_lock(suite):
+                    try:
+                        locked = self.depmgr.try_lock(suite)
+                    except DepManagerError as exc:
+                        fatal_error = exc
+                        interrupted = True
+                        break
+
+                    if locked:
                         self.procmgr.start(suite, retry=retry)
                         change_happened = True
 
+            self.depmgr.keepalive()
+
             if change_happened:
                 self.print_status()
+
+        if fatal_error is not None:
+            raise fatal_error
 
     def print_status(self):
         pending = self.stage.pending

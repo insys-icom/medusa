@@ -15,3 +15,4 @@ class Settings:
     outputdir: "Path"
     robotargs: list[str]
     timeout: "Timeout|None"
+    server_url: str | None = None

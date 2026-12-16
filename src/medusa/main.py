@@ -1,11 +1,13 @@
 import logging
+import os
 import sys
 from typing import TYPE_CHECKING
 
 from docopt import docopt  # type: ignore
 
-from .constants import OUTPUTDIR, REPO_LINK, T_HARD, T_KILL
+from .constants import DEFAULT_SERVER_URL, OUTPUTDIR, REPO_LINK, T_HARD, T_KILL
 from .errors import MedusaError
+from .server import normalize_server_url
 from .utils import LOGGER
 
 if TYPE_CHECKING:
@@ -14,12 +16,17 @@ if TYPE_CHECKING:
     from .data import Data
     from .settings import Settings
 
+
 HELP = f"""Medusa: Run Robot Framework suites with depdendency-aware parallelization
 
 Usage:
-  medusa run [-v] [-d OUTPUTDIR] [-f FILTER]... [-t TIMEOUT] [--] ROBOTARGS...
+  medusa run [-v] [-d OUTPUTDIR] [-f FILTER]... [-t TIMEOUT] [-S SERVER] [--] ROBOTARGS...
   medusa stats [-v] [-f FILTER]... [-s SELECTION] [--] ROBOTARGS...
-  medusa help [filter|timeout]
+  medusa server [-v] [HOST] [PORT]
+  medusa lock [-v] [-S SERVER] DEVICES...
+  medusa free [-v] [-S SERVER] UUID
+  medusa status [-v] [-S SERVER]
+  medusa help [filter|timeout|server]
   medusa version
 
 Subcommands:
@@ -27,12 +34,24 @@ Subcommands:
   run            Run the given robot suite(s).
   stats          Display information about the given robot suite(s). Outputs
                  all information by default, see -s if you want less output.
+  server         Start the Medusa lock server. See 'help server' for more
+                 information.
+  lock           Lock dependencies using the lock server. Dynamic dependencies
+                 use this format:    dynamic:NAME=OPTION1,OPTION2
+                 The command stays active and sends periodic keepalive requests.
+                 Press Ctrl+C to release the session.
+  free           Release all dependencies belonging to the specified session.
+  status         Show active lock sessions, their locked dependencies and
+                 least keepalive times.
   version        Show Medusa version.
 
 Arguments:
   ROBOTARGS      Arguments for the robot command line tool. If you use robot
                  options, you need to write '--' before the robot options to
                  separate them from the medusa options.
+  DEVICES        Dependencies to lock. Supports static and dynamic
+                 dependencies.
+  UUID           The session ID of a lock session.
 
 Options:
   -d --outputdir OUTPUTDIR  Store results in OUTPUTDIR, must not already exist.
@@ -48,6 +67,12 @@ Options:
   -t --timeout TIMEOUT      Timeout for each suite. See `help timeout` for a
                             detailed description.
   -v --verbose              Enable debug logging.
+  -S --server SERVER        Address of the Medusa lock server (HOST:PORT).
+                            Can also be configured by using MEDUSA_SERVER.
+                            Overrides the environment variable.
+
+Environment Variables:
+  MEDUSA_SERVER  Address of the Medusa lock server (HOST:PORT).
 
 Medusa is open source software licensed under the Apache License, Version 2.0.
 Source code and license text can be viewed at:
@@ -106,6 +131,48 @@ HELP_FILTER = """Filters:
                         # for those that also contain 'two'.
 """
 
+HELP_SERVER = """Server:
+  Manage dependencies across multiple Medusa instances using the lock server.
+
+  medusa server [HOST] [PORT]
+    Start the Medusa lock server.
+
+  Configuration:
+    HOST     Address the server listens on. [default: 127.0.0.1]
+    PORT     Port the server listens on. [default: 8081]
+
+  Client connection:
+    -S SERVER       Specify the server address (HOST[:PORT]).
+    MEDUSA_SERVER   Environment variable for the server address.
+                    Has to be set for each client that wants to connect to
+                    the server.
+
+  -S takes precedence over MEDUSA_SERVER.
+  If neither is specified, lock, free and status use 127.0.0.1:8081.
+  For 'run', a server is only used if -S or MEDUSA_SERVER is set.
+  Otherwise, the local dependency manager is used.
+
+  Examples:
+    # Start the lock server
+    medusa server
+    medusa server 127.0.0.1 8081
+    medusa server 127.0.0.1:8081
+
+    # Connect clients to a specific server
+    medusa run -S 127.0.0.1:8081 tests/robot/test.robot
+    medusa lock -S 127.0.0.1:8081 option1 dynamic:NAME=OPTION2,OPTION3
+    medusa free -S 127.0.0.1:8081 123e4567-e89b-12d3-a456-426614174000
+    medusa status -S 127.0.0.1:8081
+
+    # Alternatively, using an environment variable
+    export MEDUSA_SERVER=127.0.0.1:8081
+    medusa run tests/robot/test.robot
+    medusa lock option1 option2
+    medusa free UUID
+    medusa status
+    unset MEDUSA_SERVER
+"""
+
 
 def main() -> None:
     try:
@@ -113,6 +180,8 @@ def main() -> None:
 
         if arguments["--verbose"]:
             log_level = logging.DEBUG
+        elif arguments["server"]:
+            log_level = logging.INFO
         else:
             log_level = logging.WARNING
 
@@ -123,12 +192,58 @@ def main() -> None:
                 print(HELP_TIMEOUT)
             elif arguments["filter"]:
                 print(HELP_FILTER)
+            elif arguments["server"]:
+                print(HELP_SERVER)
             else:
                 print(HELP)
         elif arguments["version"]:
             from .version import __version__
 
             print(__version__)
+        elif arguments["lock"]:
+            from .cli import lock_dependencies
+
+            server_url = normalize_server_url(
+                arguments["--server"]
+                or os.environ.get("MEDUSA_SERVER")
+                or DEFAULT_SERVER_URL
+            )
+            lock_dependencies(arguments["DEVICES"], server_url)
+        elif arguments["free"]:
+            from .cli import free
+
+            server_url = normalize_server_url(
+                arguments["--server"]
+                or os.environ.get("MEDUSA_SERVER")
+                or DEFAULT_SERVER_URL
+            )
+            free(arguments["UUID"], server_url)
+        elif arguments["status"]:
+            from .cli import show_status
+
+            server_url = normalize_server_url(
+                arguments["--server"]
+                or os.environ.get("MEDUSA_SERVER")
+                or DEFAULT_SERVER_URL
+            )
+            show_status(server_url)
+        elif arguments["server"]:
+            from .server import start_server
+
+            host = "127.0.0.1"
+            port = arguments["PORT"] or "8081"
+
+            if arguments["HOST"]:
+                if arguments["PORT"]:
+                    host = arguments["HOST"]
+                elif arguments["HOST"].isdigit():
+                    port = arguments["HOST"]
+                elif ":" in arguments["HOST"]:
+                    host, port = arguments["HOST"].split(":", 1)
+                else:
+                    host = arguments["HOST"]
+
+            start_server(host, port)
         else:
             from pathlib import Path
 
@@ -140,8 +255,14 @@ def main() -> None:
             outputdir = Path(arguments["--outputdir"])
             robotargs = arguments["ROBOTARGS"]
             timeout = Timeout.from_argstr(arguments["--timeout"])
+            server = arguments["--server"] or os.environ.get("MEDUSA_SERVER")
             settings = Settings(
-                filters, log_level, outputdir, robotargs, timeout
+                filters,
+                log_level,
+                outputdir,
+                robotargs,
+                timeout,
+                server_url=(normalize_server_url(server) if server else None),
             )
 
             if arguments["run"]:
@@ -154,6 +275,7 @@ def main() -> None:
 
 
 def run(settings: "Settings"):
+    from .depmgr import DepManagerError
     from .robot import fetch_robot_data, merge_results
     from .runner import Runner
     from .visual import write_visualization
@@ -170,7 +292,10 @@ def run(settings: "Settings"):
 
     add_file_logger(settings)
 
-    Runner.run(settings, data)
+    try:
+        Runner.run(settings, data)
+    except DepManagerError as exc:
+        raise DepManagerError(str(exc)) from exc
 
     write_visualization(settings, data)
     merge_results(settings.outputdir)
@@ -214,7 +339,7 @@ def add_file_logger(settings: "Settings"):
     # We write everything to file, log_level should only affect stdout output
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
-    file_handler.setLevel(logging.DEBUG)
+    file_handler.setLevel(logging.INFO)
 
     LOGGER.addHandler(file_handler)
 
