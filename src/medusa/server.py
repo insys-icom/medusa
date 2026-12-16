@@ -83,22 +83,6 @@ class DepLockManager:
             > timedelta(seconds=timeout_seconds)
         ]
 
-    def _reclaim_session(self, session: Session) -> None:
-        """Release all devices of an expired session.
-
-        Args:
-            session: The session to be reclaimed.
-        """
-
-        released_devices = sorted(session.devices)
-
-        for device in session.devices:
-            self.active_locks.pop(device, None)
-
-        LOGGER.debug(
-            f"Released locks: {released_devices}. (Session: {session.uuid})"
-        )
-
     def _check_and_reclaim_expired_locks(self, timeout_seconds=30):
         """Cleanup expired sessions and their locks.
 
@@ -109,7 +93,7 @@ class DepLockManager:
         expired_sessions = self._get_expired_sessions(timeout_seconds)
 
         for session in expired_sessions:
-            self._reclaim_session(session)
+            self._release_session(session.uuid)
 
     def _release_devices(
         self, session: Session, devices: set[str]
