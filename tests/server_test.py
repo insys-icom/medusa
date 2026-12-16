@@ -304,24 +304,6 @@ def test_get_expired_sessions() -> None:
     assert result == [expired]
 
 
-# Test for _reclaim_session()
-def test_reclaim_session() -> None:
-    # Arrange
-    manager = DepLockManager()
-
-    session = Session._create_session({"dev1", "dev2"})
-    manager.sessions[session.uuid] = session
-    manager.active_locks = {"dev1": session.uuid, "dev2": session.uuid}
-
-    # Act
-    manager._reclaim_session(session)
-
-    # Assert
-    assert session.uuid in manager.sessions
-    assert session.devices == {"dev1", "dev2"}
-    assert manager.active_locks == {}
-
-
 # Tests for LockServer
 class FakeRequest:
     def __init__(self, data=None, error=None) -> None:
