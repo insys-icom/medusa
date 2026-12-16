@@ -7,6 +7,7 @@ requires = [
 [project]
 authors = [
     { name="Edin Tarić", email="unicorn@regrow.earth" },
+    { name="Sandra Hödl", email="sandra@hoedl.dev" },
 ]
 classifiers = [
     "Operating System :: POSIX :: Linux",
